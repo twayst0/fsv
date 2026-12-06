@@ -53,8 +53,8 @@ async def test_csrf_cookie_is_not_a_session_cookie():
     out = await CookieScanner(http, CFG).scan("http://app.test/")
     titles = [f.title for f in out]
     assert not any("HttpOnly" in t for t in titles), "anti-CSRF cookies must stay script-readable"
-    secure = [f for f in out if "Secure" in f.title]
-    assert secure and all(f.severity == Severity.LOW and not f.extra["session_like"] for f in secure)
+    # not session cookies: no flag advice at all (stealing one gains nothing without the session)
+    assert out == []
 
 
 async def test_real_session_cookie_still_flagged():
@@ -280,11 +280,38 @@ async def test_info_disclosure_is_linear_on_adversarial_bodies():
         assert time.monotonic() - t < 2, "regex backtracking on a large body"
 
 
-async def test_email_detection_still_works():
+async def test_a_published_contact_address_is_not_a_leak():
+    """Sites publish contact addresses on purpose; "email address exposure" on every page was pure noise."""
     from fsv.modules.info_disclosure import InfoDisclosureScanner
     http = Routes({"https://app.test/": (200, "<p>write to security@example.co.uk</p>", {"Content-Type": "text/html"})})
-    out = await InfoDisclosureScanner(http, CFG).scan("https://app.test/")
-    assert any("security@example.co.uk" in f.evidence for f in out)
+    assert await InfoDisclosureScanner(http, CFG).scan("https://app.test/") == []
+
+
+async def test_real_stack_trace_vs_a_blog_post_about_one():
+    from fsv.modules.info_disclosure import InfoDisclosureScanner
+    trace = 'Traceback (most recent call last):\n  File "/srv/app/views.py", line 41, in index\nKeyError: user'
+    err = Routes({"https://app.test/": (500, f"<html><body><h1>Error</h1><div>{trace}</div></body></html>", {"Content-Type": "text/html"})})
+    out = await InfoDisclosureScanner(err, CFG).scan("https://app.test/")
+    assert [f.title for f in out] == ["Verbose Error Message / Stack Trace Disclosure"]
+    blog = Routes({"https://app.test/": (200, f"<html><article><p>Ruby on Rails, stack trace:</p><pre><code>{trace}</code></pre></article></html>",
+                                         {"Content-Type": "text/html"})})
+    assert await InfoDisclosureScanner(blog, CFG).scan("https://app.test/") == []
+
+
+async def test_versions_and_cidr_are_not_leaked_ips_but_a_header_is():
+    from fsv.modules.info_disclosure import InfoDisclosureScanner
+    prose = Routes({"https://app.test/": (200, "<p>10.0.0.0/8 · release 10.12.3.4</p>", {"Content-Type": "text/html"})})
+    assert await InfoDisclosureScanner(prose, CFG).scan("https://app.test/") == []
+    hdr = Routes({"https://app.test/": (200, "<p>ok</p>", {"Content-Type": "text/html", "X-Backend-Server": "10.2.3.4:8080"})})
+    out = await InfoDisclosureScanner(hdr, CFG).scan("https://app.test/")
+    assert [f.title for f in out] == ["Internal IP Address Disclosure"] and "10.2.3.4" in out[0].evidence
+
+
+async def test_i18n_strings_are_not_hard_coded_passwords():
+    from fsv.modules.info_disclosure import InfoDisclosureScanner
+    page = '<html><p data-i18n=\'{"password":"Password","secret":"Secret Santa"}\'>x</p></html>'
+    http = Routes({"https://app.test/": (200, page, {"Content-Type": "text/html"})})
+    assert await InfoDisclosureScanner(http, CFG).scan("https://app.test/") == []
 
 
 def test_badge_is_dated_wellformed_svg():

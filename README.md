@@ -8,7 +8,7 @@
   <img alt="40 modules" src="https://img.shields.io/badge/modules-40-e5e5e5?style=flat-square&labelColor=000000">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-ready-e5e5e5?style=flat-square&labelColor=000000">
   <img alt="detection only" src="https://img.shields.io/badge/mode-detection--only-9a9aa3?style=flat-square&labelColor=000000">
-  <img alt="tests" src="https://img.shields.io/badge/tests-540%2B-9a9aa3?style=flat-square&labelColor=000000">
+  <img alt="tests" src="https://img.shields.io/badge/tests-570%2B-9a9aa3?style=flat-square&labelColor=000000">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-5f5f68?style=flat-square&labelColor=000000">
 </p>
 
@@ -40,8 +40,9 @@
 
 ## Connect your AI assistant in 30 seconds
 
-Point Claude, Cursor or VS Code at FSV and ask it to review **your** site. The assistant asks you to confirm
-authorization, runs a passive check, then a full scan, leads with attack paths and hands you paste-ready fixes.
+Point Claude, Cursor or VS Code at FSV and ask it to review **your** site. The assistant does not just print the
+scanner's list: it **reads the pages itself, re-tests every finding with a fresh connection, removes what does not hold
+up, and aims targeted probes at the parameters that matter** — then reports what is real, with paste-ready fixes.
 
 ```bash
 pip install fsv
@@ -53,14 +54,19 @@ No install at all: with [uv](https://docs.astral.sh/uv/), point any MCP client a
 (`{ "command": "uvx", "args": ["fsv", "mcp"] }`). FSV is listed in the
 [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.twayst0/fsv`.
 
-Then, in the assistant: *“Use the **security_review** prompt on https://my-shop.example — I own it.”*
+Then, in the assistant: *“Use the **deep_review** prompt on https://my-shop.example — I own it.”*
 
 <details>
 <summary><b>MCP tools &amp; prompt</b></summary>
 
 | Tool | Purpose |
 |---|---|
-| `fsv_scan` | Full scan — profiles, scope, time-box, `seed_urls`; `headers` / `cookies` for an authenticated scan with a test account |
+| `fsv_scan` | Full scan — profiles, scope, time-box, `seed_urls`; `headers` / `cookies` for an authenticated scan with a test account. Compact list by default (`detail="full"` for everything) |
+| `fsv_finding` | One finding in full — evidence, affected URLs, fix, and **how to verify it by hand** |
+| `fsv_verify_finding` | **Re-test** a finding with a fresh client: reproduced / flaky / not_reproduced — before reporting it, and after a fix |
+| `fsv_surface` | What the scan reached: paths, their parameters, where URLs came from, what to probe next |
+| `fsv_fetch` | Read one page through FSV's guarded client: headers, forms, links, scripts, body with **secrets masked** |
+| `fsv_probe` | Aim XSS / SQLi (error + boolean) / SSTI / open-redirect at **one parameter** with every payload shape, plus where the input lands in the page |
 | `fsv_quick_check` / `fsv_waf_check` | Passive posture check / WAF-CDN detection |
 | `fsv_fixes` | Paste-ready nginx / apache / caddy / express / DNS remediation |
 | `fsv_get_report` | md · json · html · sarif · csv · `fix-*` |
@@ -69,7 +75,9 @@ Then, in the assistant: *“Use the **security_review** prompt on https://my-sho
 | `fsv_verify_ownership` | Proof of control (DNS TXT or HTTP file) for shared deployments |
 | `fsv_list_scans` · `fsv_scan_stats` · `fsv_list_modules` | History · request stats · catalogue |
 
-**Prompt** `security_review(target, server)` — the guided, authorization-first workflow above.
+**Prompts** `deep_review(target, server)` — authorization first, then scan → verify every finding (triaging what
+does not hold up) → explore and probe beyond the checklist → report only what is confirmed, hardening gaps grouped,
+and what could not be tested. `security_review` is the shorter scan-and-fix version.
 Scan results carry an `attack_paths` section so the agent leads with what matters. The server is tested
 end to end over stdio (`tests/test_mcp_stdio.py`).
 </details>
@@ -143,6 +151,11 @@ Liquid-glass UI with a live stepper (survives a page reload), the attack-path pa
 - **Notifications** — `--notify <webhook>` (or `FSV_WEBHOOK_URL`) posts the grade and the worst findings to Slack, Discord or your own endpoint. Evidence is never included.
 - **CI-ready** — `fsv.toml`, **baselines** (gate only on *new* findings), `--fail-on`, SARIF for GitHub code scanning, and a ready-made **GitHub Action**.
 - **Triage that sticks** — false positive / accepted risk / fixed / confirmed, stored per host by stable fingerprint, re-applied to later scans, excluded from the score. Diff any two scans; per-host trend.
+- **Low noise, measured** — every release scans a deliberately *clean* site (analytics cookies, tag-manager scripts, a
+  minified bundle, a blog post with a traceback, a public CORS API…) with every profile; anything above INFO that is not
+  true about it fails the build (`tests/test_false_positives.py`). Findings are split into **vulnerabilities**, **hardening
+  gaps** and **info**; hardening counts half toward the risk score, info not at all.
+- **Re-test any finding** — dashboard button / `fsv_verify_finding` runs the same check again with a fresh connection.
 - **Evidence over guesses** — exposure checks validate *content* (a `.git/HEAD` must look like one; an SPA that answers 200 to everything produces nothing). Every finding has a **confidence**, a CWE, an OWASP Top 10 (2021) category, impact and remediation.
 - **Honest failure** — a crashing module is counted, explained and logged; a target that never answered is flagged, not graded "clean".
 - **Safe by construction** — secrets masked at the source; cloud-metadata/link-local never reachable, loopback/RFC 1918 optionally blocked, on every lookup and redirect hop; dashboard CSRF/DNS-rebinding guard and token auth.
@@ -222,7 +235,7 @@ fsv scan staging.example.com --authorize                                        
 
 ```yaml
 # .github/workflows/security.yml
-- uses: twayst0/fsv@v2.4.0          # pin a release tag (or a commit SHA)
+- uses: twayst0/fsv@v3.0.0          # pin a release tag (or a commit SHA)
   with:
     target: https://staging.example.com
     authorized: "true"          # you confirm you may test this target

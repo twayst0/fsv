@@ -36,7 +36,8 @@ def test_secret_rules_and_masking():
     for h in hits.values():
         assert STRIPE not in h.masked and "Tr0ub4dor" not in h.masked and GOOGLE not in h.masked
     assert hits["stripe_secret"].rule.severity.value == "critical"
-    assert hits["google_api"].rule.severity.value == "low"
+    # browser API keys (Google/Firebase) are public by design: a reminder to restrict them, not a leak
+    assert hits["google_api"].rule.severity.value == "info"
 
 
 def test_generic_rule_needs_entropy_and_rejects_placeholders():

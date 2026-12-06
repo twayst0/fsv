@@ -41,6 +41,16 @@ class CookieScanner(BaseScanner):
 
             is_csrf = bool(_CSRF_NAME.search(name))
             is_secure_name = bool(_SENSITIVE_NAME.search(name)) and not is_csrf
+            if not is_secure_name:
+                # analytics / preference / consent / anti-CSRF cookies: readable by JS on purpose, worthless to steal.
+                # Only a SameSite=None cookie without Secure is still worth a word — browsers silently drop it.
+                if attrs.get("samesite", "").lower() == "none" and "secure" not in flags:
+                    findings.append(Finding(
+                        title=f"Cookie SameSite=None Without Secure: `{name}`", severity=Severity.LOW, url=url, module=self.name,
+                        description=f"Cookie `{name}` has SameSite=None but no Secure flag, so modern browsers reject it — the feature using it breaks.",
+                        evidence=f"Set-Cookie: {cookie_str[:200]}", recommendation="Add Secure (SameSite=None requires it).",
+                        cwe="CWE-614", extra={"cookie": name, "session_like": False, "flag": "samesite_none"}))
+                continue
 
             # Missing Secure flag
             if "secure" not in flags:

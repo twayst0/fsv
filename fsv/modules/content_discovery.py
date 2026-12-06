@@ -46,8 +46,18 @@ readme.md readme.txt changelog.md license.txt version.txt humans.txt manifest.js
 _CORE = 45                                                          # the first words also get the usual file extensions
 _EXT_CORE = ("", "/", ".php", ".html", ".json")
 _EXT_REST = ("", "/")
-_SENSITIVE = re.compile(r"(?i)admin|backup|bak|private|internal|staging|stage|dev|test|secret|confidential|config|conf|database|db|dump|log|tmp|upload|"
-                        r"phpmyadmin|pma|adminer|console|debug|intranet|beta|staff|employee|install|setup|shell|cmd|git|svn|cron|jobs|queue|restricted")
+_SENSITIVE_WORDS = {"admin", "administrator", "adminpanel", "admincp", "backup", "backups", "bak", "private", "internal", "staging", "stage",
+                    "dev", "development", "test", "testing", "tests", "secret", "secrets", "confidential", "config", "conf", "configuration",
+                    "database", "db", "dump", "dumps", "log", "logs", "tmp", "temp", "upload", "uploads", "phpmyadmin", "pma", "adminer",
+                    "console", "debug", "intranet", "beta", "staff", "employee", "employees", "install", "installer", "setup", "shell",
+                    "cmd", "git", "svn", "cron", "jobs", "queue", "restricted", "manager", "management", "dbadmin", "myadmin", "mysql"}
+
+
+def _sensitive(path: str) -> bool:
+    """Whole path segments only — "login" is not "log", "blog" is not "log", "devices" is not "dev"."""
+    return any(seg in _SENSITIVE_WORDS for seg in re.split(r"[^a-z0-9]+", path.lower()) if seg)
+
+
 MAX_PROBES = 600
 
 
@@ -110,7 +120,9 @@ class ContentDiscoveryScanner(BaseScanner):
             if kind:
                 hits.append((path, r.status, kind))
 
-        await asyncio.gather(*(probe(x) for x in candidate_paths()))
+        crawled = self.context.crawled_paths()             # the crawler already reached these through links: not "unlinked"
+        todo = [x for x in candidate_paths() if (x.rstrip("/") or "/") not in crawled and (x.rsplit(".", 1)[0] not in crawled)]
+        await asyncio.gather(*(probe(x) for x in todo))
         if not hits:
             return []
         hits.sort(key=lambda h: h[0])
@@ -122,7 +134,7 @@ class ContentDiscoveryScanner(BaseScanner):
             if key not in seen:
                 seen.add(key)
                 unique.append((path, status, kind))
-        sens = [h for h in unique if _SENSITIVE.search(h[0]) and h[2] in ("open", "login required")]
+        sens = [h for h in unique if _sensitive(h[0]) and h[2] in ("open", "login required")]
         rest = [h for h in unique if h not in sens]
         out: list[Finding] = []
 

@@ -1,7 +1,7 @@
 """FSV Module — CORS Misconfiguration"""
 
 from fsv.core.scanner import BaseScanner
-from fsv.core.models import Finding, Severity
+from fsv.core.models import Confidence, Finding, Severity
 
 
 class CORSScanner(BaseScanner):
@@ -26,16 +26,20 @@ class CORSScanner(BaseScanner):
         acac  = self._header(headers, "Access-Control-Allow-Credentials")
 
         if acao == "*":
-            sev = Severity.MEDIUM
+            # Browsers never attach cookies or auth to a request answered with `*` (and refuse `*` + credentials), so a
+            # wildcard only exposes what anyone could fetch anyway — public APIs and assets use it correctly. It matters
+            # only for data protected by *network position* (intranet, IP allowlist). That is a note, not a vulnerability.
+            sev = Severity.INFO
             findings.append(Finding(
-                title       = "CORS Wildcard Origin Allowed",
+                title       = "CORS Allows Any Origin (no credentials)",
                 severity    = sev,
+                confidence  = Confidence.FIRM,
                 url         = url,
                 module      = self.name,
                 description = (
-                    "The server returns `Access-Control-Allow-Origin: *`, allowing any website "
-                    "to make cross-origin requests and read responses. Combined with sensitive "
-                    "data in the response this can lead to data theft."
+                    "The response carries `Access-Control-Allow-Origin: *`. Any website can read it, but only as an anonymous "
+                    "visitor: browsers send no cookies or credentials with such requests. That is correct for public data. "
+                    "It is a problem only if this endpoint serves something protected by network location (an intranet or IP allowlist)."
                 ),
                 evidence    = f"Access-Control-Allow-Origin: {acao}",
                 recommendation = (
@@ -47,11 +51,11 @@ class CORSScanner(BaseScanner):
                     "https://owasp.org/www-project-web-security-testing-guide/",
                 ],
                 cwe         = "CWE-942",
-                cvss_score  = 6.5,
             ))
 
         elif acao == evil_origin:
-            sev = Severity.HIGH if (acac and acac.lower() == "true") else Severity.MEDIUM
+            # reflecting any origin *without* credentials is equivalent to `*`; with credentials it is account takeover
+            sev = Severity.HIGH if (acac and acac.lower() == "true") else Severity.LOW
             desc = (
                 "The server reflects arbitrary origins in `Access-Control-Allow-Origin`. "
                 "An attacker can read cross-origin responses from any site."
@@ -93,10 +97,11 @@ class CORSScanner(BaseScanner):
             url, headers={"Origin": "null"}
         )
         acao2 = self._header(headers2, "Access-Control-Allow-Origin")
+        acac2 = (self._header(headers2, "Access-Control-Allow-Credentials") or "").lower() == "true"
         if acao2 == "null":
             findings.append(Finding(
                 title       = "CORS Null Origin Allowed",
-                severity    = Severity.HIGH,
+                severity    = Severity.HIGH if acac2 else Severity.LOW,
                 url         = url,
                 module      = self.name,
                 description = (

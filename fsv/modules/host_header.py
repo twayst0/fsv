@@ -1,6 +1,7 @@
 """FSV Module — Host Header Injection"""
 
 from __future__ import annotations
+import re
 from fsv.core.scanner import BaseScanner
 from fsv.core.models import Finding, Severity, Confidence
 
@@ -52,26 +53,33 @@ class HostHeaderScanner(BaseScanner):
                 cwe         = "CWE-644",
             ))
 
-        # 2) reflected in body (links/absolute URLs)
+        # 2) reflected in body. Where matters: a canonical / og:url / hreflang link built from Host is what most frameworks do
+        #    and is harmless on its own. Loading a script, stylesheet or form target from it is what turns a poisoned cache
+        #    entry into script execution or credential theft.
         elif body and EVIL in body:
-            findings.append(Finding(
-                title       = "Host Header Injection — Reflected in Response Body",
-                severity    = Severity.LOW,
-                url         = url,
-                module      = self.name,
-                confidence  = Confidence.TENTATIVE,
-                description = (
-                    "The attacker-controlled Host header is reflected in the response body "
-                    "(e.g. in generated links). Depending on where it is used this may enable "
-                    "cache poisoning or link hijacking."
-                ),
-                evidence    = f"Sent Host: {EVIL} — value reflected in response body.",
-                recommendation = (
-                    "Use a configured canonical hostname when generating links; never trust "
-                    "the Host header. Validate it against an allowlist."
-                ),
-                references  = ["https://portswigger.net/web-security/host-header"],
-                cwe         = "CWE-644",
-            ))
+            ev = re.escape(EVIL)
+            dangerous = re.search(
+                rf"(?is)<(?:script[^>]+src|link[^>]+rel=[\"']?(?:stylesheet|preload|modulepreload)[^>]+href|link[^>]+href=[\"'][^\"']*{ev}[^>]+rel=[\"']?stylesheet"
+                rf"|form[^>]+action|base[^>]+href|iframe[^>]+src|meta[^>]+http-equiv=[\"']?refresh[^>]+content)\s*=?\s*[\"']?[^\"'>]*{ev}", body)
+            if dangerous:
+                findings.append(Finding(
+                    title="Host Header Injection — Controls Loaded Resources", severity=Severity.MEDIUM, url=url, module=self.name,
+                    confidence=Confidence.FIRM,
+                    description=("The attacker-controlled Host header decides where this page loads a script, stylesheet or form target from. If any "
+                                 "cache (CDN, reverse proxy) stores this response, every visitor gets a page that runs the attacker's script "
+                                 "(web cache poisoning)."),
+                    evidence=f"Sent Host: {EVIL}\n{dangerous.group(0)[:200]}",
+                    recommendation=("Build absolute URLs from a configured base URL, never from Host; reject unknown Host values "
+                                    "(Django ALLOWED_HOSTS, nginx default_server returning 444)."),
+                    references=["https://portswigger.net/web-security/host-header", "https://portswigger.net/web-security/web-cache-poisoning"],
+                    cwe="CWE-644"))
+            else:
+                findings.append(Finding(
+                    title="Host Header Reflected in Links", severity=Severity.INFO, url=url, module=self.name, confidence=Confidence.TENTATIVE,
+                    description=("The Host header is echoed into links (canonical, og:url and the like) and any Host is accepted. Harmless on its own; "
+                                 "it matters if the same Host value reaches password-reset e-mails or cached pages."),
+                    evidence=f"Sent Host: {EVIL} — echoed only in links",
+                    recommendation="Generate absolute links from a configured base URL and reject unknown Host values at the edge.",
+                    references=["https://portswigger.net/web-security/host-header"], cwe="CWE-644"))
 
         return findings

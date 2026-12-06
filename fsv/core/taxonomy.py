@@ -6,6 +6,7 @@ grouped the way most security programs report on them.
 """
 
 from __future__ import annotations
+import re
 
 
 OWASP_2021: dict[str, str] = {
@@ -90,3 +91,30 @@ def owasp_label(owasp_id: str | None) -> str:
 def cwe_url(cwe: str | None) -> str | None:
     n = cwe_number(cwe)
     return f"https://cwe.mitre.org/data/definitions/{n}.html" if n is not None else None
+
+
+# ── what kind of finding is this? ─────────────────────────────────────────────
+# vulnerability — something an attacker can use as it stands (an injection, an exposed file, a takeover, a weak cert)
+# hardening     — a missing defence-in-depth control: worth doing, not a hole by itself (headers, cookie flags, SRI, CSP…)
+# info          — context for the reader (stack identified, security.txt present, WAF detected)
+# Keeping them apart is what stops ten missing headers from looking like ten vulnerabilities.
+KINDS = ("vulnerability", "hardening", "info")
+
+_HARDENING_MODULES = {
+    "headers", "csp_analyzer", "clickjacking", "cookies", "sri", "security_txt", "http_methods", "waf_detect",
+    "https_redirect", "dns_security", "form_security", "robots_review", "content_discovery", "subdomain", "mixed_content",
+}
+# titles inside those modules that *are* exploitable as they stand
+_VULN_TITLES = re.compile(
+    r"(?i)password form submitted over http|dangerous http method enabled: trace|dangling|unregistered|takeover|dead include|"
+    r"spf include|mixed content|does not redirect to https|redirect chain never reaches https|weak dkim|spf .*\+all|"
+    r"unlinked administrative")
+
+
+def classify(module: str, title: str, severity: str) -> str:
+    """The kind of a finding, from its module, title and severity (central, so 40 modules don't each decide)."""
+    if severity == "info":
+        return "info"
+    if module in _HARDENING_MODULES and not _VULN_TITLES.search(title or ""):
+        return "hardening"
+    return "vulnerability"

@@ -140,6 +140,8 @@ def test_resolve_proxy_env_no_proxy_and_shared_deployment(monkeypatch):
     assert engine.resolve_proxy(cfg("env")) is None
     with pytest.raises(ValueError):
         engine.resolve_proxy(cfg("socks5://x:1"))
+    from fsv.core import session
     monkeypatch.setattr(engine, "BLOCK_PRIVATE", True)
+    monkeypatch.setattr(session, "BLOCK_PRIVATE", True)        # the rule lives with the HTTP session now
     with pytest.raises(ValueError, match="FSV_BLOCK_PRIVATE"):
         engine.resolve_proxy(cfg("http://p:1"))

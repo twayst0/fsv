@@ -27,6 +27,16 @@ let currentResult = null;
 let ws = null;
 let allFindings = [];
 let activeSev = null;
+let activeKind = "vulnerability";      // vulnerability | hardening | info | all
+let hideTentative = false;
+const KIND_LABEL = { vulnerability: "Vulnerabilities", hardening: "Hardening", info: "Info", all: "All" };
+const KIND_HINT = {
+  vulnerability: "Exploitable as they stand — fix these first.",
+  hardening: "Missing defence-in-depth controls (headers, cookie flags, SRI…). Worth doing; not holes by themselves.",
+  info: "Context: what runs the site, what was present.",
+  all: "Everything this scan reported.",
+};
+const verdicts = {};                    // fingerprint → last re-test result, kept across re-renders
 let searchTerm = "";
 let MODULES = [];
 let compareSel = [];
@@ -366,6 +376,9 @@ function renderResult(d) {
 
   selected.clear(); updateBulkBar();
   allFindings = (d.findings || []).filter(f => f.status === "open" || f.status === "confirmed");
+  // land on the tab that matters: vulnerabilities if there are any, otherwise everything
+  activeKind = allFindings.some(f => f.kind === "vulnerability") ? "vulnerability" : "all";
+  renderScanStrip(d);
   const suppressed = (d.findings || []).filter(f => !(f.status === "open" || f.status === "confirmed"));
   window._suppressed = suppressed;
 
@@ -485,11 +498,44 @@ async function loadSparkline(target) {
 }
 
 /* ── filter chips ── */
+function renderScanStrip(d) {
+  const s = d.stats || {}, c = d.counts || {};
+  const dur = d.duration_s != null ? (d.duration_s >= 60 ? `${Math.floor(d.duration_s / 60)}m ${Math.round(d.duration_s % 60)}s` : `${(+d.duration_s).toFixed(1)}s`) : "—";
+  const items = [
+    ["Profile", d.profile || "—"], ["Duration", dur], ["URLs", d.urls_scanned ?? "—"],
+    ["Requests", s.requests ?? "—"], ["Modules", (d.modules_run || []).length || "—"],
+    ["Vulnerabilities", c.vulnerability ?? "—"], ["Hardening gaps", c.hardening ?? "—"],
+  ];
+  $("scanStrip").innerHTML = items.map(([k, v], i) => `<div class="ss-item" style="--i:${i}"><span class="ss-v">${esc(String(v))}</span><span class="ss-k">${k}</span></div>`).join("");
+  $("scanStrip").classList.add("show");
+}
+
+function kindList() {
+  let list = allFindings;
+  if (activeKind !== "all") list = list.filter(f => (f.kind || "vulnerability") === activeKind);
+  if (hideTentative) list = list.filter(f => f.confidence !== "tentative");
+  return list;
+}
+
+function renderKindTabs() {
+  const n = k => allFindings.filter(f => (k === "all" || (f.kind || "vulnerability") === k) && !(hideTentative && f.confidence === "tentative")).length;
+  $("kindTabs").innerHTML = ["vulnerability", "hardening", "info", "all"].map(k =>
+    `<button type="button" role="tab" class="ktab ${k} ${activeKind === k ? "active" : ""}" data-kind="${k}" aria-selected="${activeKind === k}" title="${esc(KIND_HINT[k])}">
+       <span class="kt-l">${KIND_LABEL[k]}</span><span class="kt-n">${n(k)}</span></button>`).join("") +
+    `<span class="kt-hint">${esc(KIND_HINT[activeKind])}</span>`;
+  $("kindTabs").querySelectorAll(".ktab").forEach(b => b.onclick = () => {
+    activeKind = b.dataset.kind; activeSev = null; renderFilterChips(); renderFindings();
+  });
+}
+$("hideTentative").onchange = (e) => { hideTentative = e.target.checked; renderFilterChips(); renderFindings(); };
+
 function renderFilterChips() {
+  renderKindTabs();
   const counts = {}; SEV.forEach(s => counts[s] = 0);
-  allFindings.forEach(f => counts[f.severity]++);
+  const pool = kindList();
+  pool.forEach(f => counts[f.severity]++);
   let ci = 0;
-  const chips = [`<span class="fchip ${activeSev === null ? 'active' : ''}" data-sev="" style="--i:${ci++}">all · ${allFindings.length}</span>`];
+  const chips = [`<span class="fchip ${activeSev === null ? 'active' : ''}" data-sev="" style="--i:${ci++}">all · ${pool.length}</span>`];
   SEV.forEach(s => { if (counts[s] > 0) chips.push(`<span class="fchip ${activeSev === s ? 'active' : ''}" data-sev="${s}" style="--i:${ci++};${activeSev === s ? '' : 'color:' + SEV_COLOR[s]}">${s} · ${counts[s]}</span>`); });
   const sup = (window._suppressed || []).length;
   if (sup) chips.push(`<span class="fchip ${activeSev === '_sup' ? 'active' : ''}" data-sev="_sup" style="--i:${ci++}">triaged · ${sup}</span>`);
@@ -500,7 +546,7 @@ function renderFilterChips() {
 }
 
 function renderFindings() {
-  let list = activeSev === "_sup" ? (window._suppressed || []) : allFindings;
+  let list = activeSev === "_sup" ? (window._suppressed || []) : kindList();
   if (activeSev && activeSev !== "_sup") list = list.filter(f => f.severity === activeSev);
   if (modFilter) list = list.filter(f => f.module === modFilter);
   list = sortFindings(list);
@@ -508,7 +554,7 @@ function renderFindings() {
     const q = searchTerm.toLowerCase();
     list = list.filter(f => (f.title + f.description + f.url + (f.module || "") + (f.cwe || "") + (f.owasp || "")).toLowerCase().includes(q));
   }
-  const base = activeSev === "_sup" ? (window._suppressed || []).length : allFindings.length;
+  const base = activeSev === "_sup" ? (window._suppressed || []).length : kindList().length;
   $("fCount").textContent = list.length === base ? base : `${list.length}/${base}`;
   $("findings").innerHTML = list.map((f, i) => renderFinding(f, i)).join("") ||
     `<div class="empty show" style="padding:40px"><div class="small">No findings match this filter.</div></div>`;
@@ -524,6 +570,8 @@ function renderFindings() {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
     };
   });
+  $("findings").querySelectorAll(".f-verify").forEach(b => b.onclick = (e) => { e.stopPropagation(); retest(b); });
+  $("findings").querySelectorAll(".f-copy").forEach(b => b.onclick = (e) => { e.stopPropagation(); copyFinding(b); });
   $("findings").querySelectorAll(".f-pick input").forEach(cb => cb.onchange = () => {
     const fp = cb.dataset.fp;
     cb.checked ? selected.add(fp) : selected.delete(fp);
@@ -624,7 +672,7 @@ function renderFinding(f, i = 0) {
     <div class="f-head" role="button" tabindex="0" aria-expanded="false">
       <label class="f-pick" title="Select for bulk triage"><input type="checkbox" data-fp="${esc(f.fingerprint || f.id)}" aria-label="Select ${esc(f.title)}" ${selected.has(f.fingerprint || f.id) ? "checked" : ""}><span class="box"></span></label>
       <span class="sev ${f.severity}">${f.severity}</span>
-      <span class="f-title">${esc(f.title)}${statusBadge}</span>
+      <span class="f-title">${esc(f.title)}${statusBadge}${kindBadge(f)}${verdictBadge(f)}</span>
       <span class="f-meta">${esc((f.url || "").replace(/^https?:\/\//, ""))}</span>
       <button type="button" class="triage" data-fp="${esc(f.fingerprint || f.id)}" data-id="${esc(f.id)}" title="Triage" aria-label="Triage: ${esc(f.title)}" aria-haspopup="menu">⋯</button>
       <span class="f-arrow">›</span>
@@ -637,7 +685,61 @@ function renderFinding(f, i = 0) {
       ${affected}
       ${f.triage_note ? `<h4>Triage note</h4><p>${esc(f.triage_note)}</p>` : ""}
       ${refs ? `<h4>References</h4><p>${refs}</p>` : ""}
+      <div class="f-actions">
+        ${f.module === "correlation" ? "" : `<button type="button" class="mini-btn f-verify" data-id="${esc(f.id)}" data-fp="${esc(f.fingerprint || f.id)}" title="Run this check again with a fresh connection">↻ Re-test</button>`}
+        <button type="button" class="mini-btn ghost f-copy" data-id="${esc(f.id)}" title="Copy as Markdown — for a ticket or an AI assistant">⧉ Copy as Markdown</button>
+        <span class="f-verdict" data-fp="${esc(f.fingerprint || f.id)}">${verdictText(f)}</span>
+      </div>
     </div></div></div></div>`;
+}
+
+function kindBadge(f) {
+  if (!f.kind || activeKind === f.kind) return "";
+  return `<span class="kind-badge ${f.kind}">${f.kind}</span>`;
+}
+function verdictBadge(f) {
+  const v = verdicts[f.fingerprint || f.id];
+  return v ? `<span class="vd-badge ${v.verdict}">${{ reproduced: "reproduced", not_reproduced: "not reproduced", flaky: "flaky", cannot_verify: "n/a" }[v.verdict]}</span>` : "";
+}
+function verdictText(f) {
+  const v = verdicts[f.fingerprint || f.id];
+  return v ? esc(v.advice || "") : "";
+}
+
+async function retest(btn) {
+  if (!currentScanId) return;
+  btn.disabled = true; btn.classList.add("busy"); btn.textContent = "↻ Re-testing…";
+  try {
+    const v = await api(`/api/scan/${currentScanId}/verify`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ finding: btn.dataset.id, runs: 2 }),
+    });
+    verdicts[btn.dataset.fp] = v;
+    const color = { reproduced: "var(--crit)", not_reproduced: "#30c48d", flaky: "var(--med)" }[v.verdict] || "var(--info)";
+    toast({ reproduced: "Still there", not_reproduced: "Not reproduced", flaky: "Reproduced on some attempts", cannot_verify: "Could not re-test" }[v.verdict] || v.verdict,
+          v.finding, color);
+    const open = new Set([...document.querySelectorAll(".finding.open")].map(x => x.dataset.fp));
+    renderFindings();
+    document.querySelectorAll(".finding").forEach(x => { if (open.has(x.dataset.fp)) { x.classList.add("open"); x.querySelector(".f-head").setAttribute("aria-expanded", "true"); } });
+  } catch (e) {
+    toast("Re-test failed", e.detail || "", "var(--crit)");
+    btn.disabled = false; btn.classList.remove("busy"); btn.textContent = "↻ Re-test";
+  }
+}
+
+function findingMarkdown(f) {
+  const lines = [`### ${f.title}`, "", `- **Severity:** ${f.severity} · **Kind:** ${f.kind || "?"} · **Confidence:** ${f.confidence}`,
+    `- **URL:** ${f.url}`, f.parameter ? `- **Parameter:** \`${f.parameter}\`` : "", f.cwe ? `- **CWE:** ${f.cwe}${f.owasp ? " · OWASP " + f.owasp : ""}` : "",
+    "", f.description || "", ""];
+  if (f.evidence) lines.push("**Evidence**", "", "```", f.evidence, "```", "");
+  if (f.recommendation) lines.push("**Fix**", "", f.recommendation, "");
+  const v = verdicts[f.fingerprint || f.id]; if (v) lines.push(`_Re-tested: ${v.verdict}_`);
+  return lines.filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n");
+}
+async function copyFinding(btn) {
+  const f = allFindings.concat(window._suppressed || []).find(x => x.id === btn.dataset.id);
+  if (!f) return;
+  try { await navigator.clipboard.writeText(findingMarkdown(f)); toast("Copied", "Markdown on the clipboard", "var(--low)"); }
+  catch (e) { toast("Copy failed", "The browser refused clipboard access", "var(--med)"); }
 }
 
 /* ── triage ── */
@@ -696,6 +798,7 @@ function openTriageMenu(anchor, findingId) {
 document.querySelectorAll(".stat").forEach(s => s.onclick = () => {
   const sev = s.dataset.sev;
   activeSev = (activeSev === sev) ? null : sev;
+  activeKind = "all";                      // the severity cards count every kind: show them all
   document.querySelectorAll(".stat").forEach(x => x.classList.toggle("active", x.dataset.sev === activeSev));
   if (allFindings.length) {
     renderFilterChips(); renderFindings();

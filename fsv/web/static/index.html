@@ -181,6 +181,8 @@
 
   <!-- coverage warnings (module errors, unreachable target) -->
   <div class="warnbar" id="warnBar"></div>
+  <!-- what the scan did: profile, time, reach, requests — and how its findings split by kind -->
+  <div class="scan-strip" id="scanStrip" aria-label="Scan statistics"></div>
 
   <!-- ATTACK PATHS -->
   <section class="glass paths-card" id="pathsCard">
@@ -206,6 +208,7 @@
           <option value="module">Sort: module</option><option value="url">Sort: URL</option>
         </select></div>
         <div class="sel sm"><select id="modFilter" title="Filter by module" aria-label="Filter by module"><option value="">All modules</option></select></div>
+        <label class="chk mini-chk" title="Hide findings FSV is not sure about"><input type="checkbox" id="hideTentative"><span class="box"></span>Hide tentative</label>
         <button class="mini-btn" id="expandAll" type="button" title="Expand / collapse all (E)">⇳ Expand</button>
         <button class="mini-btn" id="rescanBtn" type="button" title="Run this scan again with the options above">↻ Re-scan</button>
         <div class="sel sm"><select id="dlFmt" title="Report format">
@@ -222,6 +225,7 @@
         <a class="mini-btn" id="dlBtn" target="_blank">↓ Download</a>
       </div>
     </div>
+    <div class="kind-tabs" id="kindTabs" role="tablist" aria-label="Finding kind"></div>
     <div class="filter-row" id="filterRow"></div>
     <div class="bulk-bar glass hidden" id="bulkBar" role="toolbar" aria-label="Bulk triage">
       <b id="bulkCount">0 selected</b>
