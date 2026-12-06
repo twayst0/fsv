@@ -1,0 +1,104 @@
+"""Unit-level guards for each false positive the benign corpus found (one test per former misfire)."""
+from fsv.core.models import ScanConfig, Severity
+from fsv.core.scanner import ScanContext
+from helpers import HTML, DynamicHTTP, FakeHTTP, query
+
+
+def cfg(**kw):
+    return ScanConfig(target="https://x.test", **kw)
+
+
+async def test_sri_is_not_demanded_for_dynamic_third_party_loaders():
+    from fsv.modules.sri_checker import SRIScanner
+    page = ('<html><script src="https://www.googletagmanager.com/gtag/js?id=G-1"></script>'
+            '<script src="https://js.stripe.com/v3/"></script>'
+            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'
+            '<script src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"></script></html>')
+    out = await SRIScanner(FakeHTTP({"https://x.test/": (200, page, HTML)}), cfg()).scan("https://x.test/")
+    assert len(out) == 1 and out[0].extra["resources"] == ["https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"]
+
+
+async def test_cors_wildcard_without_credentials_is_only_a_note():
+    from fsv.modules.cors_checker import CORSScanner
+    http = FakeHTTP({"https://x.test/api": (200, "[]", {"Access-Control-Allow-Origin": "*"})})
+    out = await CORSScanner(http, cfg()).scan("https://x.test/api")
+    assert [(f.title, f.severity) for f in out] == [("CORS Allows Any Origin (no credentials)", Severity.INFO)]
+
+
+async def test_cors_reflection_with_credentials_is_still_high():
+    from fsv.modules.cors_checker import CORSScanner
+
+    class Reflect(FakeHTTP):
+        async def request(self, url, method="GET", headers=None, **kw):
+            from fsv.core.http_client import Response
+            o = (headers or {}).get("Origin", "")
+            return Response(status=200, url=url, body="{}", headers={"Access-Control-Allow-Origin": o,
+                                                                      "Access-Control-Allow-Credentials": "true"})
+    out = await CORSScanner(Reflect(), cfg()).scan("https://x.test/api")
+    assert {f.title: f.severity for f in out}["CORS Arbitrary Origin Reflection"] in (Severity.HIGH, Severity.CRITICAL)
+
+
+async def test_clickjacking_only_for_html_pages_and_milder_without_forms():
+    from fsv.modules.clickjacking import ClickjackingScanner
+    http = FakeHTTP({"https://x.test/api": (200, "{}", {"Content-Type": "application/json"}),
+                     "https://x.test/a": (200, "<html><p>article</p></html>", HTML),
+                     "https://x.test/b": (200, "<html><form><button>Pay</button></form></html>", HTML)})
+    s = ClickjackingScanner(http, cfg())
+    assert await s.scan("https://x.test/api") == []
+    assert (await s.scan("https://x.test/a"))[0].severity == Severity.LOW
+    assert (await s.scan("https://x.test/b"))[0].severity == Severity.MEDIUM
+
+
+def _host_app(template):
+    def handler(url):
+        return 200, template, HTML
+    return handler
+
+
+async def test_host_header_in_canonical_link_is_info_but_in_script_src_is_medium():
+    from fsv.modules.host_header import EVIL, HostHeaderScanner
+
+    class App(FakeHTTP):
+        def __init__(self, body):
+            super().__init__({})
+            self.body = body
+
+        async def request(self, url, method="GET", headers=None, **kw):
+            from fsv.core.http_client import Response
+            host = (headers or {}).get("Host", "x.test")
+            return Response(status=200, url=url, headers=HTML, body=self.body.replace("{host}", host))
+    canon = await HostHeaderScanner(App('<link rel="canonical" href="https://{host}/">'), cfg()).scan("https://x.test/")
+    assert [(f.title, f.severity) for f in canon] == [("Host Header Reflected in Links", Severity.INFO)]
+    script = await HostHeaderScanner(App('<script src="https://{host}/app.js"></script>'), cfg()).scan("https://x.test/")
+    assert [(f.title, f.severity) for f in script] == [("Host Header Injection — Controls Loaded Resources", Severity.MEDIUM)]
+    assert EVIL in script[0].evidence
+
+
+async def test_cookie_advice_only_for_session_cookies():
+    from fsv.modules.cookie_analyzer import CookieScanner
+    from fsv.core.http_client import Response
+
+    class C(FakeHTTP):
+        async def request(self, url, method="GET", **kw):
+            return Response(status=200, url=url, headers=HTML, body="<html></html>",
+                            set_cookies=["_ga=GA1.1; Path=/", "theme=dark; Path=/", "sessionid=abc; Path=/"])
+    titles = [f.title for f in await CookieScanner(C(), cfg()).scan("https://x.test/")]
+    assert titles and all("sessionid" in t for t in titles)
+
+
+async def test_content_discovery_ignores_crawled_pages_and_login_is_not_log():
+    from fsv.core.models import ScanProfile
+    from fsv.modules.content_discovery import ContentDiscoveryScanner, _sensitive
+
+    assert not _sensitive("/login") and not _sensitive("/blog") and not _sensitive("/devices")
+    assert _sensitive("/admin") and _sensitive("/logs/") and _sensitive("/db-backup.zip")
+
+    def handler(url):
+        path = url.split("x.test", 1)[1]
+        return (200, "<html>About us " + "x" * 200 + "</html>", HTML) if path in ("/about", "/about/") else (404, "nope")
+    http = DynamicHTTP(handler)
+    s = ContentDiscoveryScanner(http, cfg(profile=ScanProfile.FULL))
+    s.context = ScanContext(urls=["https://x.test/", "https://x.test/about"])
+    assert await s.scan("https://x.test/") == []
+    assert not any(u.endswith("/about") for u in http.requested)
+    assert query("https://x.test/?a=1") == {"a": "1"}

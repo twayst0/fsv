@@ -24,10 +24,9 @@ from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import urljoin, urlparse, urlencode
 
-import aiohttp
 from bs4 import BeautifulSoup
 
-from fsv.config import USER_AGENT, MODULES_ENABLED, BLOCK_PRIVATE, REQUIRE_VERIFICATION
+from fsv.config import MODULES_ENABLED, BLOCK_PRIVATE, REQUIRE_VERIFICATION
 from fsv.core.models import (
     Finding, ScanConfig, ScanResult, ScanStatus, ScanProgress, ScanProfile,
     SEVERITY_ORDER, Confidence,
@@ -38,7 +37,9 @@ from fsv.core.correlate import correlate
 from fsv.core import notify, ownership
 from fsv.core import discovery
 from fsv.core.http_client import HTTPClient
-from fsv.core.netsafety import make_connector, make_trace_config, check_target
+from fsv.core.scanner import ScanContext
+from fsv.core.session import open_http, resolve_proxy  # noqa: F401 — resolve_proxy re-exported for callers of engine.resolve_proxy
+from fsv.core.netsafety import check_target
 
 
 ProgressCallback = Callable[[ScanProgress], None]
@@ -166,27 +167,11 @@ async def run_scan(
 
     limit = scan_config.max_duration or None
     try:
-        proxy = resolve_proxy(scan_config)
+        resolve_proxy(scan_config)                      # a bad proxy setting fails the scan here, with its message
         await check_target(scan_config.target, allow_private=not BLOCK_PRIVATE)
         await _require_proof_of_control(scan_config)
         async with asyncio.timeout(limit):
-            connector  = make_connector(max(20, threads * 2), allow_private=not BLOCK_PRIVATE)
-            cookie_jar = aiohttp.CookieJar(unsafe=True)
-            hdrs = {"User-Agent": scan_config.user_agent or USER_AGENT, **scan_config.headers}
-            async with aiohttp.ClientSession(
-                connector=connector, cookie_jar=cookie_jar,
-                headers=hdrs, cookies=scan_config.cookies,
-                trace_configs=[make_trace_config(not BLOCK_PRIVATE)],
-            ) as session:
-                http = HTTPClient(
-                    session,
-                    rate_per_sec = rate,
-                    max_retries  = scan_config.max_retries,
-                    timeout      = scan_config.timeout,
-                    rotate_ua    = scan_config.rotate_ua,
-                    default_ua   = scan_config.user_agent or USER_AGENT,
-                    proxy        = proxy,
-                )
+            async with open_http(scan_config, rate=rate, threads=threads, check=False) as http:
 
                 # 1) CRAWL
                 _emit("crawl", 0, 1, f"Crawling {scan_config.target} …")
@@ -206,6 +191,9 @@ async def run_scan(
                 want = _select_modules(scan_config)
                 result.modules_run = want
                 scanners = {name: all_modules[name](http, scan_config) for name in want}
+                ctx = ScanContext(urls=list(urls))
+                for s in scanners.values():
+                    s.context = ctx
                 site_modules    = [k for k in scanners if registry.is_site_wide(k)]
                 per_url_modules = [k for k in scanners if not registry.is_site_wide(k)]
 
@@ -359,32 +347,6 @@ _DANGEROUS_LINK = ("logout", "signout", "sign-out", "log-out", "disconnect",
 _SKIP_EXT = (".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".ico",
              ".css", ".js", ".woff", ".woff2", ".ttf", ".eot", ".mp4",
              ".mp3", ".pdf", ".zip", ".gz", ".tar", ".rar", ".dmg", ".exe")
-
-
-def resolve_proxy(cfg: ScanConfig) -> str | None:
-    """
-    The proxy for this scan, or None. "env" reads HTTPS_PROXY / HTTP_PROXY (by the target's scheme)
-    and honours NO_PROXY. Refused on shared deployments: the proxy resolves the target itself, so
-    FSV's private-address guard could no longer see where requests really go.
-    """
-    raw = (cfg.proxy or "").strip()
-    if not raw:
-        return None
-    if raw.lower() == "env":
-        import os
-        from urllib.request import proxy_bypass_environment
-        scheme = urlparse(cfg.target).scheme
-        raw = (os.environ.get(f"{scheme}_proxy") or os.environ.get(f"{scheme.upper()}_PROXY")
-               or os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
-               or os.environ.get("http_proxy") or os.environ.get("HTTP_PROXY") or "")
-        if not raw or proxy_bypass_environment(urlparse(cfg.target).hostname or ""):
-            return None
-    if urlparse(raw).scheme not in ("http", "https") or not urlparse(raw).hostname:
-        raise ValueError(f"proxy must be an http(s)://host:port URL, got {raw!r}")
-    if BLOCK_PRIVATE:
-        raise ValueError("a proxy cannot be used while FSV_BLOCK_PRIVATE is set (shared deployment): "
-                         "the address guard could not see where requests go")
-    return raw
 
 
 def same_origin(url: str, host: str) -> bool:

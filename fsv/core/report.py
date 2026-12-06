@@ -124,6 +124,9 @@ def generate_markdown(result: ScanResult) -> str:
     if c["suppressed"]:
         a(f"| Triaged out (false positive / accepted / fixed) | {c['suppressed']} |")
     a("")
+    a(f"**{c['vulnerability']} vulnerabilities** (exploitable as they stand) · **{c['hardening']} hardening gaps** "
+      f"(defence-in-depth, worth doing, not holes by themselves) · {c['info']} informational.")
+    a("")
 
     owasp = result.owasp_breakdown()
     if owasp:
@@ -154,7 +157,7 @@ def generate_markdown(result: ScanResult) -> str:
         status = "" if f.status == FindingStatus.OPEN else f"  _[{f.status.value}]_"
         a(f"### {i}. {emoji} {f.title}{status}")
         a("")
-        a(f"- **Severity:** {f.severity.value.upper()} · **Confidence:** {f.confidence.value}")
+        a(f"- **Severity:** {f.severity.value.upper()} · **Kind:** {f.kind} · **Confidence:** {f.confidence.value}")
         a(f"- **Module:** `{f.module}`")
         a(f"- **URL:** `{f.url}`")
         if len(f.affected_urls) > 1:
@@ -223,7 +226,7 @@ def generate_json(result: ScanResult) -> str:
 
 _CSV_COLS = ["severity", "confidence", "status", "title", "module", "url", "affected",
              "parameter", "cwe", "owasp", "cvss_score", "description", "recommendation",
-             "fingerprint"]
+             "fingerprint", "kind"]
 
 
 def generate_csv(result: ScanResult) -> str:
@@ -235,7 +238,7 @@ def generate_csv(result: ScanResult) -> str:
             f.severity.value, f.confidence.value, f.status.value, f.title, f.module, f.url,
             len(f.affected_urls), f.parameter or "", f.cwe or "", f.owasp or "",
             "" if f.cvss_score is None else f.cvss_score, f.description, f.recommendation,
-            f.fingerprint,
+            f.fingerprint, f.kind,
         ])
     return buf.getvalue()
 

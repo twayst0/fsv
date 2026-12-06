@@ -43,29 +43,66 @@ _SINKS = [
     ("code", "setTimeout/setInterval with a string", re.compile(r"\bset(?:Timeout|Interval)\s*\(\s*(?=[\"'`]|[A-Za-z_$])")),
     ("redirect", "location / window.open", re.compile(r"(?:\blocation(?:\.href)?\s*=(?!=)|\blocation\.(?:replace|assign)\s*\(|\bwindow\.open\s*\()")),
 ]
-_WINDOW = 220
+_WINDOW = 300
 
 
-def _slice(code: str, m: re.Match) -> str:
-    seg = code[m.end(): m.end() + _WINDOW]
-    cut = min([i for i in (seg.find(";"), seg.find("\n\n")) if i != -1] or [len(seg)])
-    return code[m.start(): m.end() + cut]
+def _expression(code: str, start: int, call: bool) -> str:
+    """
+    The value a sink receives: the right-hand side of `x.innerHTML = …` or the arguments of `eval(…)`. It stops where
+    that expression ends — `;`, a newline, a closing bracket, or a top-level comma — instead of reading a fixed window.
+    Minified bundles put hundreds of unrelated statements on one line separated by commas; a window caught
+    `t.innerHTML="<div>",window.r=location.search` and called it DOM XSS.
+    """
+    depth, quote, i, end = 0, None, start, min(len(code), start + _WINDOW)
+    while i < end:
+        c = code[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in "\"'`":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                break                                    # the call's closing paren / the enclosing block ends here
+            depth -= 1
+        elif depth == 0 and (c in ";\n" or (c == "," and not call)):
+            break
+        i += 1
+    return code[start:i]
+
+
+def _slice(code: str, m: re.Match, call: bool) -> str:
+    return code[m.start(): m.end()] + _expression(code, m.end(), call)
 
 
 def analyze_script(code: str, label: str) -> list[tuple[str, str, Confidence, str]]:
     """[(kind, sink label, confidence, snippet)] — at most one per (kind, sink)."""
+    # in a minified bundle one/two-letter names are minifier output, reused for unrelated values everywhere:
+    # `e` holding location.search in one function says nothing about `e` in another. Hand-written code keeps them.
+    minified = len(code) > 2000 and code.count("\n") < len(code) // 400
+    min_len = 3 if minified else 1
+
     def taint(rx):
-        return {m.group(1) for m in _ASSIGN.finditer(code) if rx.search(m.group(2)) and m.group(1) not in ("location", "href")}
+        return {m.group(1) for m in _ASSIGN.finditer(code)
+                if rx.search(m.group(2)) and m.group(1) not in ("location", "href") and len(m.group(1)) >= min_len}
     tainted = {"redirect": taint(_REDIRECT_SOURCE_RX)}
     tainted["html"] = tainted["code"] = taint(_SOURCE_RX)
     found: dict[tuple[str, str], tuple[str, str, Confidence, str]] = {}
     for kind, name, rx in _SINKS:
         src = _REDIRECT_SOURCE_RX if kind == "redirect" else _SOURCE_RX
         for m in rx.finditer(code):
-            seg = _slice(code, m)
+            call = m.group(0).rstrip().endswith("(") or "(" in m.group(0)
+            seg = _slice(code, m, call)
             if _SANITIZER.search(seg):
                 continue
             after = seg[m.end() - m.start():]
+            if name == "jQuery selector from the URL":
+                after = seg                                    # the source *is* the selector
             direct = bool(src.search(after))
             via_var = any(re.search(rf"(?<![\w$.]){re.escape(v)}(?![\w$])", after) for v in tainted[kind])
             if not (direct or via_var):

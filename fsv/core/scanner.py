@@ -3,6 +3,8 @@
 from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from fsv.core.models import Finding, ScanConfig
 from fsv.core.http_client import HTTPClient, Response
@@ -12,6 +14,22 @@ from fsv.core.http_client import HTTPClient, Response
 # A plugin may pin the version it was written for with a class attribute `fsv_api = 1`; FSV then refuses it
 # with a clear message instead of letting it fail in odd ways after an upgrade. No attribute = no promise.
 PLUGIN_API_VERSION = 1
+
+
+@dataclass
+class ScanContext:
+    """
+    What the engine knows when modules run, shared by all of them. Before this existed every module worked blind —
+    content discovery reported pages "nothing links to" that the crawler had just fetched from the menu.
+    """
+    urls: list[str] = field(default_factory=list)          # every URL the crawl reached (same origin)
+
+    def crawled_paths(self) -> set[str]:
+        out = set()
+        for u in self.urls:
+            p = (urlparse(u).path or "/").rstrip("/") or "/"
+            out.add(p)
+        return out
 
 
 class BaseScanner(ABC):
@@ -38,6 +56,7 @@ class BaseScanner(ABC):
     def __init__(self, http: HTTPClient, scan_config: ScanConfig) -> None:
         self.http = http
         self.scan_config = scan_config
+        self.context = ScanContext()            # filled in by the engine after the crawl
 
     @property
     def deep(self) -> bool:

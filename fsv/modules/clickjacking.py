@@ -1,6 +1,7 @@
 """FSV Module — Clickjacking Protection Check"""
 
 from __future__ import annotations
+import re
 from fsv.core.scanner import BaseScanner
 from fsv.core.models import Finding, Severity
 
@@ -12,9 +13,13 @@ class ClickjackingScanner(BaseScanner):
     description = "Missing frame protection"
 
     async def scan(self, url: str) -> list[Finding]:
-        status, headers, _ = await self.fetch(url)
-        if status == -1:
+        status, headers, body = await self.fetch(url)
+        if status == -1 or not (200 <= status < 300):
             return []
+        ctype = (self._header(headers, "Content-Type") or "").lower()
+        if "html" not in ctype:
+            return []                         # JSON, scripts, images, redirects: nothing to frame, nothing to click
+        interactive = bool(re.search(r"(?i)<(form|button)\b|<input[^>]+type=[\"']?(submit|button)", body or ""))
 
         xfo = self._header(headers, "X-Frame-Options")
         csp = self._header(headers, "Content-Security-Policy") or ""
@@ -23,7 +28,7 @@ class ClickjackingScanner(BaseScanner):
         if xfo is None and not has_frame_ancestors:
             return [Finding(
                 title       = "Clickjacking — No Frame Protection",
-                severity    = Severity.MEDIUM,
+                severity    = Severity.MEDIUM if interactive else Severity.LOW,
                 url         = url,
                 module      = self.name,
                 description = (

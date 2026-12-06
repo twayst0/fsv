@@ -1,5 +1,53 @@
 # Changelog
 
+## 3.0.0
+**Fewer false positives — measured, and kept that way.** A new corpus (`tests/benign_site.py`) is a well-built site with
+nothing wrong with it but everything naive scanners misread. Scanning it used to produce 20 findings; it now produces
+only what is true (it runs over plain HTTP) plus INFO notes, and `tests/test_false_positives.py` fails the build if that
+changes — for balanced, deep and full.
+- `dom_sinks`: reads only the value a sink receives (assignment right-hand side / call arguments) instead of a fixed
+  window — minified bundles put unrelated statements on one line; one/two-letter minifier variables no longer count as a
+  data flow in minified code. (Was: "DOM XSS" HIGH on a clean React-style bundle.)
+- `info_disclosure` rewritten: credentials via the shared entropy-gated detector (no more `password:"Password"` i18n
+  strings as "hard-coded password"); stack traces matched by structure and only outside `<pre>/<code>` (a blog post
+  showing a traceback, or a page saying "Ruby on Rails", is not an error page); private IPs only in headers and API bodies,
+  never CIDR notation or four-part version numbers; published contact e-mail addresses are no longer reported.
+  Code-block stripping is a linear scan (a lazy regex was quadratic on unclosed tags).
+- `sri`: no "missing SRI" for loaders that change by design (Google Tag Manager/Analytics, Stripe.js, reCAPTCHA, Hotjar,
+  Intercom, Google Fonts CSS…).
+- `cookies`: flag advice only for session/auth cookies; analytics, preference and consent cookies are meant to be
+  script-readable.
+- `cors`: `Access-Control-Allow-Origin: *` without credentials is an INFO note (browsers send no cookies with it); origin
+  reflection is HIGH/CRITICAL only with `Allow-Credentials: true`.
+- `clickjacking`: HTML 2xx pages only; LOW when the page has nothing to click.
+- `host_header_injection`: Host echoed only into canonical/og links is INFO; into a script/stylesheet/form/base URL it is
+  MEDIUM (cache poisoning).
+- `content_discovery`: skips paths the crawler already reached; sensitive names match whole path segments ("login" is
+  not "log").
+- `csrf`: tentative (Origin/Referer checks are invisible from outside); a SameSite session cookie seen on any page counts.
+- Google/Firebase browser API keys are INFO (public by design).
+
+**Finding kinds.** Every finding is a `vulnerability`, a `hardening` gap or `info` (central classifier,
+`fsv.core.taxonomy.classify`). Hardening counts half toward the risk score, info not at all — a site whose only issues are
+missing headers is no longer graded like one with exploitable bugs. Kind is in JSON/CSV/Markdown reports and MCP output.
+
+**Built for an AI assistant to work *with* the scanner (MCP).**
+- `fsv_verify_finding` — re-runs the check that made a finding, with a fresh client, N times: reproduced / flaky /
+  not_reproduced. Also behind the dashboard's new **Re-test** button (`POST /api/scan/{id}/verify`).
+- `fsv_finding` — one finding in full, with how to verify it by hand.
+- `fsv_surface` — paths, parameters, discovery sources and concrete next steps.
+- `fsv_fetch` — one guarded GET: headers, forms, links, scripts, body with credentials masked.
+- `fsv_probe` — XSS / SQLi (error + boolean) / SSTI / open redirect at one parameter with every payload shape, plus the
+  reflection contexts even when nothing fires.
+- `deep_review` prompt — scan → verify → triage false positives → explore → probe → report only what holds up.
+- `fsv_scan` returns a compact list by default (`detail="full"` for the old payload) — far fewer tokens.
+
+**Architecture.** One place builds a scan's HTTP client with every safety rule (`fsv.core.session.open_http`); the
+engine, the verifier and the MCP tools all use it. Modules get a shared `ScanContext` (what the crawl reached).
+
+**Dashboard.** Vulnerabilities / Hardening / Info tabs (lands on vulnerabilities), "Hide tentative", a scan strip
+(profile, duration, URLs, requests, modules, counts by kind), **Re-test** and **Copy as Markdown** on every finding.
+
 ## 2.4.0
 - **`--profile full`** (CLI, dashboard dropdown, MCP): the most thorough scan FSV has. Everything in `deep`, then exhaustive — the crawl reaches ≥1000 URLs at depth 6 and also follows `<link rel=next/canonical>`, `<meta refresh>`, frames, `data-href`/`data-url` attributes and `onclick="location.href=…"`; **`content_discovery`** guesses ~600 common directories/pages nothing links to (calibrated against catch-all servers); **`backup_files`** looks for `.bak`/`~`/`.old`/`.swp` copies of every crawled script and config that serve source code as text (contents never reported); **boolean-based SQL injection** (differential, repeated, payload echo removed); a 160-name hidden-parameter list (deep: 38); higher per-page script/source-map limits. 40 modules now. The dashboard pre-selects a 1-hour time limit for it.
 - **Fixed: stale dashboard after an upgrade.** The page and `/static/*` were served without `Cache-Control`, so a browser could keep showing the previous version's CSS/JS (old dropdown, old spinner layout) against the new server. They are now `no-cache` (cheap 304s via ETag).

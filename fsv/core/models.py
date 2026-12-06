@@ -9,7 +9,7 @@ import uuid
 
 from pydantic import BaseModel, Field, field_validator
 
-from fsv.core.taxonomy import owasp_for_cwe
+from fsv.core.taxonomy import classify, owasp_for_cwe
 
 
 class Severity(str, Enum):
@@ -127,6 +127,7 @@ class Finding(BaseModel):
     status:         FindingStatus = FindingStatus.OPEN
     triage_note:    str          = ""
     extra:          dict[str, Any] = {}
+    kind:           str          = ""          # vulnerability | hardening | info (fsv.core.taxonomy.classify)
 
     def model_post_init(self, __context: Any) -> None:
         if not self.id:
@@ -139,6 +140,8 @@ class Finding(BaseModel):
             )
         if not self.affected_urls:
             self.affected_urls = [self.url]
+        if not self.kind:
+            self.kind = classify(self.module, self.title, self.severity.value)
 
 
 _LIMITS = {
@@ -255,6 +258,9 @@ _RISK_WEIGHTS = {
     Severity.INFO:     0,
 }
 
+# Hardening gaps (missing headers, cookie flags…) are worth fixing but are not holes: they count half. Info never counts.
+_KIND_FACTOR = {"vulnerability": 1.0, "hardening": 0.5, "info": 0.0}
+
 # Tentative findings count for less — they are hints, not proof.
 _CONFIDENCE_FACTOR = {
     Confidence.CERTAIN:   1.0,
@@ -327,7 +333,7 @@ class ScanResult(BaseModel):
         score = 0.0
         for sev, w in _RISK_WEIGHTS.items():
             bucket = sorted(
-                (_CONFIDENCE_FACTOR[f.confidence] for f in self.active_findings
+                (_CONFIDENCE_FACTOR[f.confidence] * _KIND_FACTOR.get(f.kind, 1.0) for f in self.active_findings
                  if f.severity == sev),
                 reverse=True,
             )
@@ -356,6 +362,8 @@ class ScanResult(BaseModel):
             "info":       self.info_count,
             "total":      len(self.active_findings),
             "suppressed": self.suppressed_count,
+            "vulnerability": sum(1 for f in self.active_findings if f.kind == "vulnerability"),
+            "hardening":  sum(1 for f in self.active_findings if f.kind == "hardening"),
         }
 
     def owasp_breakdown(self) -> dict[str, int]:

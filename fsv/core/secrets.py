@@ -60,7 +60,7 @@ RULES: tuple[Rule, ...] = (
        r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqps?)://[^\s:/@'\"<>]+:([^\s@'\"/<>]{3,})@[^\s'\"<>]+",
        Severity.CRITICAL, Confidence.FIRM, group=1),
     _r("mailgun", "Mailgun API key", r"\bkey-[0-9a-f]{32}\b", Severity.MEDIUM, Confidence.TENTATIVE),
-    _r("google_api", "Google API key", r"\bAIza[0-9A-Za-z_\-]{35}\b", Severity.LOW, Confidence.FIRM,
+    _r("google_api", "Google API key", r"\bAIza[0-9A-Za-z_\-]{35}\b", Severity.INFO, Confidence.FIRM,
        note="Google API keys in front-end code are common and not secret by design, but an "
             "unrestricted key can be used by anyone against your quota and billing. Confirm it has "
             "HTTP-referrer and API restrictions."),
@@ -130,3 +130,24 @@ def find_secrets(text: str, *, max_hits: int = 25) -> list[Hit]:
         if _looks_random(val) and mask_secret(val) not in covered:
             add(generic_rule, val, m.start())
     return hits
+
+
+def mask_all(text: str) -> str:
+    """
+    `text` with every credential-looking string replaced by its masked form. For showing a page to someone (an AI
+    assistant through MCP, a report) without making that view another copy of a leaked secret.
+    """
+    def sub_rule(rule: Rule):
+        def repl(m: re.Match) -> str:
+            raw = m.group(rule.group) if rule.group else m.group(0)
+            if rule.key == "private_key":
+                return "-----BEGIN … PRIVATE KEY----- (withheld)"
+            return m.group(0).replace(raw, mask_secret(raw[:120]))
+        return repl
+    for rule in RULES:
+        text = rule.pattern.sub(sub_rule(rule), text)
+
+    def generic(m: re.Match) -> str:
+        val = m.group(1)
+        return m.group(0).replace(val, mask_secret(val)) if _looks_random(val) else m.group(0)
+    return _GENERIC.sub(generic, text)

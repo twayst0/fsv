@@ -38,7 +38,15 @@ mcp = MCPServer(
         "with the single fix that breaks the chain. Use fsv_fixes to turn findings into "
         "paste-ready nginx/apache/caddy/express/DNS config, fsv_triage to record false "
         "positives/accepted risks (they persist per host), and fsv_compare_scans to show "
-        "progress after a fix."
+        "progress after a fix.\n\n"
+        "WORK LIKE A REVIEWER, NOT A PRINTER. A scanner's list is a set of claims: before you tell the user something is a "
+        "vulnerability, check it. fsv_scan returns a compact list (kind: vulnerability / hardening / info); for each "
+        "vulnerability worth mentioning call fsv_finding for its evidence, fsv_fetch to read the page yourself, and "
+        "fsv_verify_finding to re-test it with a fresh client. Mark what does not hold up with fsv_triage(false_positive) "
+        "and say why. Then go beyond the checklist: fsv_surface shows what the crawl reached and which parameters exist; "
+        "aim fsv_probe at the parameters and forms that matter (search, IDs, redirects, filters) — it shows where the input "
+        "lands in the page even when no check fires, which is where your own judgement adds the most. Hardening gaps are "
+        "advice, not holes: group them briefly. The deep_review prompt walks through this loop."
     ),
 )
 
@@ -56,6 +64,7 @@ def _findings_payload(result) -> dict:
                 "fingerprint":    f.fingerprint,
                 "title":          f.title,
                 "severity":       f.severity.value,
+                "kind":           f.kind,
                 "confidence":     f.confidence.value,
                 "status":         f.status.value,
                 "url":            f.url,
@@ -84,6 +93,44 @@ def _findings_payload(result) -> dict:
     if result.error:
         payload["error"] = result.error
     return payload
+
+
+def _compact(result) -> dict:
+    """The scan as a short, token-cheap list; fsv_finding gives the full detail of any one."""
+    order = {"vulnerability": 0, "hardening": 1, "info": 2}
+    rows = sorted(result.active_findings, key=lambda f: (order.get(f.kind, 3), -["info", "low", "medium", "high", "critical"].index(f.severity.value)))
+    return {
+        **{k: v for k, v in result.summary_dict().items() if k not in ("stats", "module_error_samples", "modules_run")},
+        "findings": [{"id": f.id, "kind": f.kind, "severity": f.severity.value, "confidence": f.confidence.value,
+                      "title": f.title, "url": f.url, "module": f.module, "parameter": f.parameter,
+                      "affected_urls": len(f.affected_urls)} for f in rows],
+        "triaged_out": result.suppressed_count,
+        "attack_paths": [
+            {"title": f.title, "severity": f.severity.value, "break_the_chain": f.recommendation}
+            for f in result.active_findings if f.module == "correlation"
+        ],
+        "next": (f"fsv_finding(scan_id='{result.scan_id}', finding=<id>) for evidence and how to verify; "
+                 f"fsv_verify_finding to re-test; fsv_surface(scan_id) to see what was reached and where to probe; "
+                 "fsv_triage to record false positives."),
+        **({"error": result.error} if result.error else {}),
+    }
+
+
+_VERIFY_HINT = {
+    "xss": "Open the test URL from the evidence in a browser; view source and find where the payload landed. Confirm it is not "
+           "encoded for that context. fsv_probe(url, parameter) lists every reflection context.",
+    "sqli": "Error-based: the database error appears only with the injected quote — compare the original and the test URL. "
+            "Boolean-based: the true/false conditions give different pages; repeat it, and rule out pages that change on every load.",
+    "ssti": "The arithmetic product appears and the template expression does not. Try another expression to rule out coincidence.",
+    "open_redirect": "Follow the test URL without auto-redirect and read the Location header.",
+    "dom_sinks": "Read the snippet in context (fsv_fetch the script): does URL data reach the sink unsanitised in the same flow?",
+    "paths": "fsv_fetch the URL: does the body really look like that file (not a catch-all page)?",
+    "js_analysis": "fsv_fetch the script: is the value a live credential or a public/placeholder one (publishable keys are public by design)?",
+    "info_disclosure": "fsv_fetch the URL and read the context of the match.",
+    "cors": "A wildcard without credentials only exposes public data; reflection with Allow-Credentials: true is the real risk.",
+    "host_header_injection": "Only dangerous if the injected host reaches resource URLs, redirects or password-reset links — or a cache.",
+    "cookies": "Is the cookie actually the session? Analytics/preference cookies need none of these flags.",
+}
 
 
 def _auth_error() -> str:
@@ -120,7 +167,8 @@ def _validate(target: str) -> tuple[str | None, str | None]:
         "seed_urls adds same-origin pages no link points to; headers/cookies make it an authenticated "
         "scan (use a test account, never a real user's session). "
         "Only scan targets the user owns or is authorized to test; pass authorized=true only "
-        "after they confirm."
+        "after they confirm. Returns a compact list (detail='full' for every field); use fsv_finding for one finding's "
+        "evidence and fsv_verify_finding before reporting it as real."
     )
 )
 async def fsv_scan(
@@ -138,6 +186,7 @@ async def fsv_scan(
     seed_urls: list[str] | None = None,
     headers: dict[str, str] | None = None,
     cookies: dict[str, str] | None = None,
+    detail: str = "summary",
 ) -> str:
     """Full vulnerability scan with selectable profile (time-boxed, default 20 min)."""
     if not authorized:
@@ -158,7 +207,7 @@ async def fsv_scan(
         seed_urls=list(seed_urls or []), headers=dict(headers or {}), cookies=dict(cookies or {}),
     )
     result = await engine.run_scan(config)
-    return _dump(_findings_payload(result))
+    return _dump(_findings_payload(result) if detail == "full" else _compact(result))
 
 
 @mcp.tool(
@@ -343,6 +392,130 @@ async def fsv_verify_ownership(host: str, check: bool = False) -> str:
                       "hint": "No proof found yet. DNS changes can take a few minutes to propagate."})
     await db.add_verified(ownership.verification_domain(bare) if method == "dns" else bare, method)
     return _dump({"host": host, "verified": True, "method": method, "valid_days": ownership.VALID_DAYS})
+
+
+# ── looking closer: tools for an assistant that verifies and explores ───────────
+
+@mcp.tool(description=(
+    "Everything about one finding of a scan (by id or fingerprint): description, full evidence, affected URLs, "
+    "recommendation, CWE/OWASP, kind (vulnerability/hardening/info) and how to verify it by hand. Read this before "
+    "telling the user a finding is real."))
+async def fsv_finding(scan_id: str, finding: str) -> str:
+    from fsv.core.verify import find
+    result = await db.get_scan(scan_id)
+    if result is None:
+        return _dump({"error": "scan not found"})
+    f = find(result, finding)
+    if f is None:
+        return _dump({"error": f"no finding '{finding}' in scan {scan_id}"})
+    data = f.model_dump(mode="json")
+    data["how_to_verify"] = _VERIFY_HINT.get(f.module, "fsv_fetch the URL and check the evidence in context; fsv_verify_finding re-tests it.")
+    data["next"] = f"fsv_verify_finding(scan_id='{scan_id}', finding='{f.id}', authorized=true) re-runs the check with a fresh client."
+    return _dump(data)
+
+
+@mcp.tool(description=(
+    "Re-test one finding: runs the module that reported it again against the same URL(s), with a fresh HTTP client "
+    "(nothing from the scan's cache), `runs` times, using the scan's own headers/cookies. Verdict: reproduced / flaky / "
+    "not_reproduced / cannot_verify, with evidence per attempt. Use it to separate real issues from false positives "
+    "before reporting, and after a fix. Sends the same requests the original check sent: pass authorized=true only "
+    "after the user confirms."))
+async def fsv_verify_finding(scan_id: str, finding: str, authorized: bool, runs: int = 2) -> str:
+    from fsv.core import ownership
+    from fsv.core.netsafety import BlockedTarget
+    from fsv.core.verify import find, verify
+    if not authorized:
+        return _auth_error()
+    result = await db.get_scan(scan_id)
+    if result is None:
+        return _dump({"error": "scan not found"})
+    f = find(result, finding)
+    if f is None:
+        return _dump({"error": f"no finding '{finding}' in scan {scan_id}"})
+    try:
+        return _dump(await verify(result, f, await db.get_scan_config(scan_id), runs=max(1, min(runs, 5))))
+    except (ownership.OwnershipRequired, BlockedTarget, ValueError) as exc:
+        return _dump({"error": "refused", "message": str(exc)})
+
+
+@mcp.tool(description=(
+    "The attack surface a scan reached: every crawled path with its query parameters, how many findings each has, "
+    "where URLs were discovered (links, robots.txt, sitemap, JavaScript), the tech stack, and concrete suggestions for "
+    "what to probe or read next. No requests are sent."))
+async def fsv_surface(scan_id: str) -> str:
+    from fsv.core.explore import surface
+    result = await db.get_scan(scan_id)
+    if result is None:
+        return _dump({"error": "scan not found"})
+    return _dump(surface(result))
+
+
+@mcp.tool(description=(
+    "Read one page of a site you are authorized to test, the way FSV sees it: one GET through FSV's guarded client "
+    "(address policy, no metadata/private ranges on shared deployments). Returns status, headers, cookie names, the "
+    "body (credential-looking strings masked, truncated to max_chars) and, for HTML, the title, forms with their fields, "
+    "same-origin links and scripts. Use it to judge a finding in context, to read a script a finding points at, or to "
+    "find forms and parameters the crawler could not use. headers/cookies: a TEST account only."))
+async def fsv_fetch(url: str, authorized: bool, max_chars: int = 15000,
+                    headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None) -> str:
+    from fsv.core.explore import fetch
+    from fsv.core.netsafety import BlockedTarget
+    if not authorized:
+        return _auth_error()
+    norm, err = _validate(url)
+    if err:
+        return err
+    try:
+        return _dump(await fetch(norm, headers=headers, cookies=cookies, max_chars=max(500, min(max_chars, 100_000))))
+    except (BlockedTarget, ValueError) as exc:
+        return _dump({"error": "refused", "message": str(exc)})
+
+
+@mcp.tool(description=(
+    "Aim FSV's active checks at ONE parameter of one URL, with every payload shape (the 'full' profile's depth: all "
+    "XSS contexts, error- and boolean-based SQLi, every SSTI syntax, open redirect). Also reports where the input "
+    "lands in the page (HTML text / attribute / JS string…) and which characters come back unescaped — useful even "
+    "when no check fires. If the parameter is not in the URL it is added. checks: any of xss, sqli, ssti, "
+    "open_redirect (default all). Sends benign payloads like an active scan: authorized=true only after the user "
+    "confirms; on shared deployments the host must be verified (fsv_verify_ownership)."))
+async def fsv_probe(url: str, parameter: str, authorized: bool, checks: list[str] | None = None,
+                    headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None) -> str:
+    from fsv.core import ownership
+    from fsv.core.explore import probe
+    from fsv.core.netsafety import BlockedTarget
+    if not authorized:
+        return _auth_error()
+    norm, err = _validate(url)
+    if err:
+        return err
+    if not parameter or len(parameter) > 100:
+        return _dump({"error": "invalid_parameter"})
+    try:
+        return _dump(await probe(norm, parameter, checks, headers=headers, cookies=cookies))
+    except (ownership.OwnershipRequired, BlockedTarget, ValueError) as exc:
+        return _dump({"error": "refused", "message": str(exc)})
+
+
+@mcp.prompt(name="deep_review", title="Deep, verified security review",
+            description="Authorization-first review where the assistant verifies every finding, removes false positives, "
+                        "explores the attack surface and aims targeted probes — then reports only what holds up.")
+def deep_review(target: str, server: str = "nginx") -> str:
+    return (
+        f"Do a deep, verified security review of {target} with the FSV tools. Work like a careful human reviewer.\n"
+        "1. Ask me to confirm I own or am authorized to test this site. Do not continue without a clear yes. Ask whether "
+        "there is a TEST account (cookie/header) for the logged-in area, and for any pages nothing links to.\n"
+        f"2. fsv_scan {target} with profile='deep' (or 'full' if I say it can take long; set max_minutes).\n"
+        "3. VERIFY before you report: for every finding of kind 'vulnerability' with severity medium or higher, call "
+        "fsv_finding, read the evidence, fsv_fetch the page or script if the context matters, and fsv_verify_finding. "
+        "If it does not hold up, fsv_triage it as false_positive with a one-line reason. Keep a short table: finding → "
+        "verdict → why.\n"
+        "4. EXPLORE beyond the checklist: fsv_surface, then fsv_fetch the most interesting pages (forms, search, account, "
+        "API endpoints) and fsv_probe the parameters that matter. Report what the reflection contexts tell you.\n"
+        "5. Report: confirmed vulnerabilities first (what, where, why it matters here, the single cheapest fix), then attack "
+        "paths, then hardening gaps grouped in a few lines, then what you could NOT test (login, JS-rendered pages) and why.\n"
+        f"6. fsv_fixes for '{server}' and give me the snippets with where to put them; offer to re-scan and fsv_compare_scans.\n"
+        "Never produce exploit code or weaponised payloads; describe impact and remediation only."
+    )
 
 
 @mcp.prompt(name="security_review", title="Security review of my site",

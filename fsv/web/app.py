@@ -132,6 +132,11 @@ class TriageRequest(BaseModel):
     note:    str = ""
 
 
+class RetestRequest(BaseModel):
+    finding: str = Field(..., description="finding id or fingerprint")
+    runs:    int = Field(2, ge=1, le=5)
+
+
 # ── websocket progress hub ──────────────────────────────────────────────────
 
 class ProgressHub:
@@ -418,6 +423,28 @@ async def api_triage(scan_id: str, body: TriageRequest, request: Request) -> JSO
     f = match[0]
     await db.set_triage(db.host_of(result.target), f.fingerprint, st, body.note)
     return JSONResponse({"ok": True, "fingerprint": f.fingerprint, "status": st.value})
+
+
+@app.post("/api/scan/{scan_id}/verify")
+async def api_verify(scan_id: str, body: RetestRequest, request: Request) -> JSONResponse:
+    """Re-test one finding with a fresh client (fsv.core.verify) — the dashboard's Verify button."""
+    from fsv.core import ownership
+    from fsv.core.netsafety import BlockedTarget
+    from fsv.core.verify import find, verify
+    _check_token(request)
+    result = await db.get_scan(scan_id)
+    if result is None:
+        raise HTTPException(404, "Scan not found")
+    f = find(result, body.finding)
+    if f is None:
+        raise HTTPException(404, f"No finding '{body.finding}' in this scan")
+    try:
+        out = await verify(result, f, await db.get_scan_config(scan_id), runs=body.runs)
+    except ownership.OwnershipRequired as exc:
+        raise HTTPException(403, str(exc))
+    except (BlockedTarget, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    return JSONResponse(out)
 
 
 @app.get("/api/diff")

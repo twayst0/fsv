@@ -5,7 +5,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from fsv.core.scanner import BaseScanner
-from fsv.core.models import Finding, Severity
+from fsv.core.models import Confidence, Finding, Severity
 
 
 CSRF_TOKEN_NAMES = {
@@ -20,6 +20,12 @@ class CSRFScanner(BaseScanner):
     category    = "passive"
     scope       = "url"
     description = "Missing CSRF protection on POST forms"
+
+    def __init__(self, http, scan_config) -> None:
+        super().__init__(http, scan_config)
+        # A session cookie set with SameSite=Lax/Strict on *any* page protects every form on the site — the login
+        # page usually sets it, the contact page does not repeat it. Remember it across pages.
+        self._samesite_session = False
 
     async def scan(self, url: str) -> list[Finding]:
         resp = await self.fetch_response(url)
@@ -64,16 +70,17 @@ class CSRFScanner(BaseScanner):
 
             # Check for SameSite cookie as an alternative protection
             set_cookies = resp.set_cookies
-            samesite_protected = any(
-                "samesite=strict" in c.lower() or "samesite=lax" in c.lower()
-                for c in set_cookies
-            )
+            if any(("samesite=strict" in c.lower() or "samesite=lax" in c.lower()) for c in set_cookies):
+                self._samesite_session = True
+            samesite_protected = self._samesite_session
 
             if not has_csrf_token and not samesite_protected:
                 form_action = action[:100] if len(str(action)) > 100 else str(action)
                 findings.append(Finding(
                     title       = "CSRF Token Missing in POST Form",
                     severity    = Severity.MEDIUM,
+                    # the server may still check Origin/Referer or a custom header — invisible from outside
+                    confidence  = Confidence.TENTATIVE,
                     url         = url,
                     module      = self.name,
                     description = (
