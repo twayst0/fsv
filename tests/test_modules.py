@@ -168,6 +168,7 @@ REAL = {
     "/swagger-ui.html": "<html><title>Swagger UI</title></html>",
     "/swagger-ui/index.html": "<html><title>Swagger UI</title></html>",
     "/composer.lock": '{"packages": []}',
+    "/vendor/composer/installed.json": '{"packages": [{"name": "guzzlehttp/guzzle", "version": "7.8.1"}]}',
     "/.gitlab-ci.yml": "stages:\n  - build\n",
     "/Jenkinsfile": "pipeline {\n agent any\n}",
     "/.idea/workspace.xml": "<?xml version='1.0'?><project version=\"4\"></project>",

@@ -234,7 +234,7 @@ class HTTPClient:
                     method, url, params=params, data=data, headers=h,
                     timeout=to, allow_redirects=allow_redirects, ssl=False, proxy=self.proxy,
                 ) as resp:
-                    raw = await resp.content.read(self.max_body + 1)
+                    raw = await _read_body(resp, self.max_body + 1)
                     truncated = len(raw) > self.max_body
                     raw = raw[: self.max_body]
                     body = _decode(raw, resp.charset)
@@ -277,6 +277,21 @@ class HTTPClient:
         self.stats.errors += 1
         return Response(status=-1, headers={}, body="", url=url,
                         error=type(last_exc).__name__ if last_exc else "error")
+
+
+async def _read_body(resp: aiohttp.ClientResponse, limit: int) -> bytes:
+    """
+    Up to `limit` bytes of the body. `StreamReader.read(n)` returns whatever is buffered — often one network chunk —
+    not n bytes, so a single call silently cut large responses short (a 40 KB composer.lock arrived as 8 KB and failed
+    to parse; a 390 KB page as 50 KB, hiding everything below the fold from every module).
+    """
+    buf = bytearray()
+    while len(buf) < limit:
+        chunk = await resp.content.read(limit - len(buf))
+        if not chunk:
+            break
+        buf += chunk
+    return bytes(buf)
 
 
 def _decode(raw: bytes, charset: str | None) -> str:

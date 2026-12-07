@@ -12,6 +12,11 @@ known issues built the way real code gets them wrong) is now a second gate next 
 - `ssl`: a host the scanner's network cannot reach (DNS failure, refused, timeout) is an INFO "TLS Checks Skipped" note,
   not a HIGH "SSL Certificate Error"; behind a proxy the TLS checks are skipped (the proxy may show its own certificate).
   Found scanning a real site from a sandbox where only a proxy could reach it.
+- **HTTP client read only the first network chunk of a response.** `StreamReader.read(n)` returns what is buffered,
+  not n bytes, so large or chunked responses were cut short (a 390 KB page arrived as ~50 KB, a 40 KB `composer.lock` as
+  8 KB and failed to parse) and every module judged a fragment. Bodies are now read to the end (up to the 2 MB limit).
+- `paths`: `/vendor/composer/installed.json` — Composer's vendor/ directory inside the web root (exact package versions,
+  and every vendor PHP file directly requestable).
 - Verify / `fsv_verify_finding`: modules can re-test just the one finding (`BaseScanner.recheck`); re-testing an exposed
   file now sends ~4 requests instead of re-running the whole path list (8 s → 0.01 s).
 

@@ -116,3 +116,43 @@ async def test_jwt_in_a_second_set_cookie_is_found():
                             set_cookies=["session=abc; Path=/", f"token={none_jwt}; Path=/; HttpOnly"])
     out = await JWTScanner(C(), cfg()).scan("https://x.test/")
     assert any(f.title == "JWT Uses 'alg: none'" for f in out)
+
+
+async def test_http_client_reads_the_whole_chunked_body():
+    """StreamReader.read(n) returns one buffered chunk, not n bytes: a 390 KB page used to arrive as ~50 KB and a
+    40 KB composer.lock as 8 KB (found scanning a real site). The client must read until EOF or its limit."""
+    from aiohttp import web
+    from fsv.core.models import ScanConfig
+    from fsv.core.session import open_http
+
+    big = "".join(f'{{"name": "vendor/pkg{i}", "version": "1.{i}.0"}},\n' for i in range(4000))
+
+    async def h(request):
+        resp = web.StreamResponse(headers={"Content-Type": "application/octet-stream"})
+        await resp.prepare(request)
+        for i in range(0, len(big), 4096):                       # many small chunks
+            await resp.write(big[i:i + 4096].encode())
+        await resp.write_eof()
+        return resp
+
+    app = web.Application()
+    app.router.add_get("/composer.lock", h)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    base = f"http://127.0.0.1:{list(runner.addresses)[0][1]}"
+    try:
+        async with open_http(ScanConfig(target=base)) as http:
+            r = await http.request(base + "/composer.lock")
+        assert r.status == 200 and len(r.body) == len(big) and not r.truncated
+    finally:
+        await runner.cleanup()
+
+
+def test_composer_installed_json_validator():
+    from fsv.modules.path_scanner import _composer_installed
+    assert _composer_installed('{"packages": [{"name": "a/b", "version": "1.0"}]}', "")
+    assert _composer_installed('[{"name": "a/b", "version": "1.0"}]', "")
+    assert not _composer_installed('{"packages": []}', "")
+    assert not _composer_installed("<html>not found</html>", "text/html")
