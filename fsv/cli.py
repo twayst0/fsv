@@ -56,7 +56,7 @@ _ORDER = ["info", "low", "medium", "high", "critical"]
 @click.option("--profile", type=click.Choice(["passive", "balanced", "aggressive", "deep", "full"]),
               default="balanced",
               help="Scan intensity. deep = wider crawl, hidden-parameter discovery, larger file list, more payload shapes. "
-                   "full = everything in deep, then exhaustive: 1000+ URLs, ~600 guessed paths, backup copies, boolean SQLi (slowest).")
+                   "full = everything in deep, then exhaustive: 1000+ URLs, ~600 guessed paths, backup copies (slowest). Both add boolean SQLi.")
 @click.option("--no-crawl", is_flag=True, help="Scan only the given URL, don't crawl.")
 @click.option("--max-urls", default=50, help="Maximum URLs to scan.")
 @click.option("--depth", default=2, help="Crawl depth.")

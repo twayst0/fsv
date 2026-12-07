@@ -72,6 +72,14 @@ class BaseScanner(ABC):
     async def scan(self, url: str) -> list[Finding]:
         ...
 
+    async def recheck(self, finding: Finding) -> list[Finding] | None:
+        """
+        Re-test just this finding, as cheaply as the module can (used by fsv.core.verify). None = "no shortcut, run
+        scan() again". Site-wide modules that test many things at once (the exposed-file list) override this so
+        verifying `/.env` does not re-request a hundred other paths.
+        """
+        return None
+
     # ── helpers (unchanged interface for modules) ─────────────────────────
 
     async def fetch(

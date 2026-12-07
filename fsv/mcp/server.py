@@ -367,7 +367,7 @@ async def fsv_list_modules() -> str:
             "balanced":   "all modules, safe active checks, polite rate (default)",
             "aggressive": "all modules, higher rate & concurrency",
             "deep":       "all modules, wider crawl, hidden-parameter discovery, larger file list, more payload shapes (slower, many more requests)",
-            "full":       "everything in deep, then exhaustive: 1000+ URLs depth 6, ~600 guessed paths, backup-file probing, boolean SQLi, 160 parameter names (slowest)",
+            "full":       "everything in deep (incl. boolean SQLi), then exhaustive: 1000+ URLs depth 6, ~600 guessed paths, backup-file probing, 160 parameter names (slowest)",
         },
         "modules": mods,
     })

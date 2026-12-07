@@ -102,3 +102,17 @@ async def test_content_discovery_ignores_crawled_pages_and_login_is_not_log():
     assert await s.scan("https://x.test/") == []
     assert not any(u.endswith("/about") for u in http.requested)
     assert query("https://x.test/?a=1") == {"a": "1"}
+
+
+async def test_jwt_in_a_second_set_cookie_is_found():
+    """Found by a cloud test run: the headers dict keeps one Set-Cookie, so a JWT in the second cookie was never seen."""
+    from fsv.core.http_client import Response
+    from fsv.modules.jwt_analysis import JWTScanner
+    none_jwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxIiwicm9sZSI6InVzZXIifQ."
+
+    class C(FakeHTTP):
+        async def request(self, url, method="GET", **kw):
+            return Response(status=200, url=url, headers={**HTML, "Set-Cookie": "session=abc; Path=/"}, body="<html></html>",
+                            set_cookies=["session=abc; Path=/", f"token={none_jwt}; Path=/; HttpOnly"])
+    out = await JWTScanner(C(), cfg()).scan("https://x.test/")
+    assert any(f.title == "JWT Uses 'alg: none'" for f in out)

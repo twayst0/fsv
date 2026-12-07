@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.1
+**Fixes found by running FSV against a deliberately vulnerable lab in the cloud.** The lab (`tests/vuln_lab.py`, 17
+known issues built the way real code gets them wrong) is now a second gate next to the false-positive corpus:
+`tests/test_detection_rate.py` fails the build if any profile stops finding an issue it found before.
+- `sqli`: recognises modern driver errors — Python `sqlite3.OperationalError`, `unrecognized token`, psycopg/PostgreSQL
+  (`syntax error at or near`, `psycopg2.errors`), PDO/`SQLSTATE[`, `mysqli_sql_exception`, MSSQL (`Incorrect syntax near`,
+  `SqlException`), JDBC/Hibernate. A string-built query on SQLite was missed before.
+- `sqli`: boolean-based (blind) SQL injection now also runs in the **deep** profile, not only full.
+- `jwt_analysis`: reads every `Set-Cookie` header; a token in the second cookie (e.g. `alg: none`) was missed.
+- Verify / `fsv_verify_finding`: modules can re-test just the one finding (`BaseScanner.recheck`); re-testing an exposed
+  file now sends ~4 requests instead of re-running the whole path list (8 s → 0.01 s).
+
 ## 3.0.0
 **Fewer false positives — measured, and kept that way.** A new corpus (`tests/benign_site.py`) is a well-built site with
 nothing wrong with it but everything naive scanners misread. Scanning it used to produce 20 findings; it now produces

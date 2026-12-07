@@ -128,3 +128,30 @@ async def test_web_verify_endpoint(site):
         assert res.status_code == 200 and res.json()["verdict"] == "reproduced"
         assert (await c.post(f"/api/scan/{r.scan_id}/verify", json={"finding": "nope"})).status_code == 404
     assert await db.get_scan(r.scan_id)
+
+
+async def test_exposed_file_recheck_is_targeted_and_sees_the_fix():
+    """Verifying `/.env` re-requests that path (plus calibration), not the whole list — and says when it is gone."""
+    from fsv.core.models import Finding, ScanResult, ScanStatus, Severity
+    from fsv.core.verify import verify
+    state = {"present": True}
+    hits: list[str] = []
+
+    async def handler(request):
+        hits.append(request.path)
+        if request.path == "/.env" and state["present"]:
+            return web.Response(text="DB_PASSWORD=x\nAPP_KEY=y\n", content_type="text/plain")
+        return web.Response(status=404, text="nf")
+    app = web.Application(); app.router.add_route("*", "/{t:.*}", handler)
+    runner = web.AppRunner(app); await runner.setup()
+    s = web.TCPSite(runner, "127.0.0.1", 0); await s.start()
+    base = f"http://127.0.0.1:{list(runner.addresses)[0][1]}"
+    try:
+        f = Finding(title="Sensitive File Exposed: `/.env`", severity=Severity.CRITICAL, url=base + "/.env", module="paths", description="d")
+        res = ScanResult(scan_id="p", target=base, status=ScanStatus.COMPLETED, started_at="2026-01-01", findings=[f])
+        assert (await verify(res, f, runs=1))["verdict"] == "reproduced"
+        assert len(hits) <= 4 and "/.env" in hits                       # calibration + the one path, not ~100
+        state["present"] = False
+        assert (await verify(res, f, runs=1))["verdict"] == "not_reproduced"
+    finally:
+        await runner.cleanup()

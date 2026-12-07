@@ -123,6 +123,16 @@ class PathScanner(BaseScanner):
                 unique[key] = f
         return list(unique.values())
 
+    async def recheck(self, finding: Finding) -> list[Finding] | None:
+        """Re-test one exposed path: calibrate, then probe that path only (2–3 requests instead of ~100)."""
+        p = urlparse(finding.url)
+        if not p.path or p.path == "/":
+            return None
+        host_backup_paths(p.hostname or "")                    # registers validators for host-named backups
+        base_url = f"{p.scheme}://{p.netloc}"
+        f = await self._probe(base_url, p.path, await self._calibrate(base_url))
+        return [f] if f else []
+
     async def _calibrate(self, base_url: str) -> dict:
         """Detect catch-all/soft-404 behavior."""
         import random, string

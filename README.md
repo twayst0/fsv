@@ -235,7 +235,7 @@ fsv scan staging.example.com --authorize                                        
 
 ```yaml
 # .github/workflows/security.yml
-- uses: twayst0/fsv@v3.0.0          # pin a release tag (or a commit SHA)
+- uses: twayst0/fsv@v3.0.1          # pin a release tag (or a commit SHA)
   with:
     target: https://staging.example.com
     authorized: "true"          # you confirm you may test this target

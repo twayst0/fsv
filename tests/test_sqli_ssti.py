@@ -82,3 +82,21 @@ async def test_a_page_that_merely_echoes_the_marker_is_not_ssti():
     out = await SSTIScanner(DynamicHTTP(lambda u: (200, "<html>%s</html>" % query(u).get("name", ""), HTML)), cfg()).scan(
         "https://x.test/hi?name=bob")
     assert out == []
+
+
+def test_modern_driver_error_messages_are_recognised():
+    """Found by a cloud test run: Python's sqlite3 error was not in the signature list, so a real error-based SQLi was missed."""
+    for text in ('sqlite3.OperationalError: unrecognized token: "\'"', 'ERROR: syntax error at or near "\'"',
+                 "psycopg2.errors.SyntaxError: unterminated quoted string at or near", "Incorrect syntax near 'x'.",
+                 "PDOException: SQLSTATE[42000]", "java.sql.SQLException: ORA-00933: SQL command not properly ended"):
+        assert db_error(text.lower()), text
+
+
+async def test_sqlite_error_page_is_detected_end_to_end():
+    def app(url):
+        v = query(url).get("id", "")
+        if "'" in v or '"' in v:
+            return 500, 'Database error: sqlite3.OperationalError: unrecognized token: "\'"', HTML
+        return 200, "<html><p>Shoe 49.9</p></html>", HTML
+    out = await SQLiScanner(DynamicHTTP(app), cfg()).scan("https://x.test/product?id=1")
+    assert [f.title for f in out] == ["SQL Injection (Error-Based)"]
