@@ -184,6 +184,8 @@ class PathScanner(BaseScanner):
         sev  = PATH_SEVERITY.get(path, Severity.LOW)
         desc = PATH_DESCRIPTIONS.get(path, f"Sensitive file `{path}` is publicly accessible.")
         final = urlparse(resp.url or target).path.rstrip("/") or "/"
+        if path.rstrip("/") in ("/admin", "/administrator") and "admin" not in final.lower():
+            return None              # /admin → the site's ordinary /login: no separate admin interface is exposed
 
         if path in PATH_TITLES:
             title, desc, rec = PATH_TITLES[path]

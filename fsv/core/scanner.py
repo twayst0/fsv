@@ -120,6 +120,10 @@ class BaseScanner(ABC):
         )
         if allow_redirects and resp.ok and resp.url and not same_site(resp.url, url):
             return replace(resp, status=-1, headers={}, body="", set_cookies=[], error=f"redirected off-site to {resp.url[:120]}")
+        if resp.ok and is_bot_challenge(resp):
+            # A CDN's bot check answered instead of the site: its headers, CSP and markup are the CDN's, not the
+            # target's. Judging them produced findings about a page the site never served.
+            return replace(resp, status=-1, headers={}, body="", set_cookies=[], error="answered by a bot challenge")
         return resp
 
     async def fetch_with_redirect_chain(self, url: str) -> list[tuple[int, str]]:
@@ -156,3 +160,15 @@ def same_site(a: str, b: str) -> bool:
     ha, hb = (urlparse(a).hostname or "").lower(), (urlparse(b).hostname or "").lower()
     ra, rb = registrable_domain(ha), registrable_domain(hb)
     return ra == rb if ra and rb else ha == hb
+
+
+def is_bot_challenge(resp: Response) -> bool:
+    """A CDN/WAF bot challenge (Cloudflare managed challenge / JS challenge, Akamai, Imperva) instead of the page."""
+    h = {k.lower(): str(v).lower() for k, v in resp.headers.items()}
+    if h.get("cf-mitigated") == "challenge":
+        return True
+    if resp.status in (403, 429, 503):
+        head = (resp.body or "")[:4000].lower()
+        return any(s in head for s in ("challenges.cloudflare.com", "cf-chl-", "just a moment...", "_incapsula_resource",
+                                       "/_sec/cp_challenge", "ak-challenge"))
+    return False

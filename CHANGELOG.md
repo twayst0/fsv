@@ -22,6 +22,12 @@ known issues built the way real code gets them wrong) is now a second gate next 
 - `csrf`: a SameSite=Lax/Strict session cookie set on the home page — or already in the client's cookie jar — protects forms on pages that don't repeat it.
 - `js_analysis`: source maps of vendored open-source libraries (bootstrap.bundle.min.js, toastr…) are not "your
   original source code".
+- A CDN bot challenge (Cloudflare `cf-mitigated: challenge`, "Just a moment…", Imperva/Akamai challenge pages) is not
+  judged as the site: its CSP, headers and markup belong to the CDN.
+- `waf_detect`: cookie signatures match cookie *names* (F5's `TS…` / `BIGipServer…`); "ts" inside any cookie value
+  reported F5 BIG-IP behind Cloudflare.
+- `paths`: `/admin` that redirects to the site's ordinary `/login` is not an exposed admin interface.
+- `dom_sinks`: a message handler without an origin check but with no HTML/script sink is LOW, not MEDIUM.
 - Verify / `fsv_verify_finding`: modules can re-test just the one finding (`BaseScanner.recheck`); re-testing an exposed
   file now sends ~4 requests instead of re-running the whole path list (8 s → 0.01 s).
 

@@ -187,10 +187,12 @@ class DOMSinksScanner(BaseScanner):
                 if kind in ("message", "message-sink"):
                     findings.append(Finding(
                         title="postMessage Handler Does Not Check the Sender's Origin",
-                        severity=Severity.HIGH if kind == "message-sink" else Severity.MEDIUM, confidence=Confidence.TENTATIVE, url=url,
+                        severity=Severity.HIGH if kind == "message-sink" else Severity.LOW, confidence=Confidence.TENTATIVE, url=url,
                         module=self.name,
                         description=("A `message` event handler never reads `event.origin`, so any page that can frame or open this one can send it commands or data"
-                                     + (" — and the message data reaches an HTML/script sink." if kind == "message-sink" else ".")),
+                                     + (" — and the message data reaches an HTML/script sink." if kind == "message-sink" else
+                                        ". No HTML/script sink was seen in the handler, so the impact is whatever the handler does with the data"
+                                        " (often UI state such as a theme) — check it before rating it higher.")),
                         evidence=f"{label}\n{snippet}",
                         recommendation="Compare `event.origin` to an exact allow-list (`=== 'https://app.example'`) before touching `event.data`.",
                         references=["https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns"], cwe="CWE-346"))

@@ -245,3 +245,55 @@ async def test_csrf_sees_samesite_cookie_already_in_the_jar():
             assert await CSRFScanner(http, ScanConfig(target=base)).scan(base + "/login") == []
     finally:
         await runner.cleanup()
+
+
+def test_waf_cookie_signatures_match_names_not_values():
+    import re
+    from fsv.modules.waf_detect import WAF_SIGNATURES
+    f5 = WAF_SIGNATURES["F5 BIG-IP ASM"][2]
+    hit = lambda name: any(re.match(rf"(?i){p}", name) for p in f5)
+    assert hit("TS01a2b3c4") and hit("BIGipServerpool_web")
+    assert not hit("XSRF-TOKEN") and not hit("app_session") and not hit("tsession")
+
+
+async def test_a_bot_challenge_is_not_judged_as_the_site():
+    from aiohttp import web
+    from fsv.core.models import ScanConfig
+    from fsv.core.session import open_http
+    from fsv.modules.headers import HeadersScanner
+
+    async def chal(r):
+        return web.Response(status=403, text="<html><title>Just a moment...</title><script src='https://challenges.cloudflare.com/x'></script></html>",
+                            content_type="text/html", headers={"cf-mitigated": "challenge"})
+    runner, base = await _serve({"/": chal})
+    try:
+        async with open_http(ScanConfig(target=base)) as http:
+            s = HeadersScanner(http, ScanConfig(target=base))
+            r = await s.fetch_response(base + "/")
+            assert r.status == -1 and "challenge" in r.error
+            assert await s.scan(base + "/") == []
+    finally:
+        await runner.cleanup()
+
+
+async def test_admin_redirecting_to_the_ordinary_login_is_not_an_admin_interface():
+    from aiohttp import web
+    from fsv.core.models import ScanConfig
+    from fsv.core.session import open_http
+    from fsv.modules.path_scanner import PathScanner
+
+    async def admin(r):
+        raise web.HTTPFound("/login")
+    async def login(r):
+        return web.Response(text="<html><form method=post><input type=password></form>" + "x" * 3000 + "</html>", content_type="text/html")
+    async def other(r):
+        return web.Response(status=404, text="nope")
+    runner, base = await _serve({"/admin": admin, "/admin/": admin, "/login": login, "/{t:.*}": other})
+    try:
+        async with open_http(ScanConfig(target=base)) as http:
+            s = PathScanner(http, ScanConfig(target=base))
+            bl = await s._calibrate(base)
+            assert await s._probe(base, "/admin", bl) is None
+            assert await s._probe(base, "/admin/", bl) is None
+    finally:
+        await runner.cleanup()
