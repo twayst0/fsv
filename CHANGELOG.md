@@ -17,6 +17,11 @@ known issues built the way real code gets them wrong) is now a second gate next 
   8 KB and failed to parse) and every module judged a fragment. Bodies are now read to the end (up to the 2 MB limit).
 - `paths`: `/vendor/composer/installed.json` — Composer's vendor/ directory inside the web root (exact package versions,
   and every vendor PHP file directly requestable).
+- A followed redirect that leaves the site (e.g. `/auth/googleLogin` → accounts.google.com) is no longer judged as the
+  target: Google's CSP, headers and forms were reported as the site's.
+- `csrf`: a SameSite=Lax/Strict session cookie set on the home page protects forms on pages that don't repeat it.
+- `js_analysis`: source maps of vendored open-source libraries (bootstrap.bundle.min.js, toastr…) are not "your
+  original source code".
 - Verify / `fsv_verify_finding`: modules can re-test just the one finding (`BaseScanner.recheck`); re-testing an exposed
   file now sends ~4 requests instead of re-running the whole path list (8 s → 0.01 s).
 

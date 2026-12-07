@@ -156,3 +156,68 @@ def test_composer_installed_json_validator():
     assert _composer_installed('[{"name": "a/b", "version": "1.0"}]', "")
     assert not _composer_installed('{"packages": []}', "")
     assert not _composer_installed("<html>not found</html>", "text/html")
+
+
+async def _serve(routes):
+    from aiohttp import web
+    app = web.Application()
+    for path, h in routes.items():
+        app.router.add_route("*", path, h)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    return runner, f"http://127.0.0.1:{list(runner.addresses)[0][1]}"
+
+
+async def test_a_redirect_off_site_is_not_judged_as_the_target():
+    """/auth/googleLogin → accounts.google.com: Google's CSP, forms and headers are not the target's (real-site FP)."""
+    from aiohttp import web
+    from fsv.core.models import ScanConfig
+    from fsv.core.session import open_http
+    from fsv.modules.headers import HeadersScanner
+
+    other, other_base = await _serve({"/signin": lambda r: web.Response(text="<form method=post><input type=password></form>",
+                                                                         content_type="text/html")})
+    other_base = other_base.replace("127.0.0.1", "localhost")          # a different host
+    async def login(r):
+        raise web.HTTPFound(other_base + "/signin")
+    runner, base = await _serve({"/auth/googleLogin": login})
+    try:
+        async with open_http(ScanConfig(target=base)) as http:
+            s = HeadersScanner(http, ScanConfig(target=base))
+            r = await s.fetch_response(base + "/auth/googleLogin")
+            assert r.status == -1 and "off-site" in r.error
+            assert await s.scan(base + "/auth/googleLogin") == []
+    finally:
+        await runner.cleanup()
+        await other.cleanup()
+
+
+async def test_csrf_sees_samesite_session_cookie_set_on_the_home_page():
+    from aiohttp import web
+    from fsv.core.models import ScanConfig
+    from fsv.core.session import open_http
+    from fsv.modules.csrf_checker import CSRFScanner
+
+    async def home(r):
+        resp = web.Response(text="<html>home</html>", content_type="text/html")
+        resp.headers["Set-Cookie"] = "sess=abc; path=/; secure; HttpOnly; SameSite=Lax"
+        return resp
+    async def login(r):
+        return web.Response(text='<form action="/auth/loginRequest" method="POST"><input name=email><input type=password name=pw></form>',
+                            content_type="text/html")
+    runner, base = await _serve({"/": home, "/login": login})
+    try:
+        async with open_http(ScanConfig(target=base)) as http:
+            assert await CSRFScanner(http, ScanConfig(target=base)).scan(base + "/login") == []
+    finally:
+        await runner.cleanup()
+
+
+def test_vendored_library_source_maps_are_not_the_sites_source():
+    from fsv.modules.js_analysis import _is_vendored_library as v
+    assert v("https://s/assets-front/js/bootstrap.bundle.min.js?v=1", "")
+    assert v("https://s/js/toastr.min.js", "")
+    assert v("https://s/js/sweetalert2@11.min.js", "")
+    assert not v("https://s/js/main.js", "") and not v("https://s/static/app.3f2a.js", "")

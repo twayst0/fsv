@@ -26,6 +26,21 @@ from fsv.core.netsafety import registrable_domain
 from fsv.core.scanner import BaseScanner
 from fsv.core.secrets import find_secrets
 
+# Well-known open-source libraries sites copy into their own asset folders. Their source maps restore the library's
+# published source, not the site's: reporting them as "exposes original source code" was a false positive.
+_VENDOR_NAMES = ("jquery", "bootstrap", "popper", "toastr", "sweetalert", "sweetalert2", "select2", "lodash", "underscore", "moment",
+                 "axios", "vue", "react", "angular", "chart", "swiper", "slick", "owl.carousel", "aos", "gsap", "dayjs",
+                 "intltelinput", "datatables", "tinymce", "ckeditor", "leaflet", "three", "d3", "alpine", "htmx",
+                 "socket.io", "highlight", "prism", "flatpickr", "dropzone", "cropper", "fancybox", "lightbox", "glide")
+
+
+def _is_vendored_library(script_url: str, body: str) -> bool:
+    from fsv.modules.js_libs import detect_libraries
+    stem = urlparse(script_url).path.rsplit("/", 1)[-1].lower()
+    names = (*_VENDOR_NAMES, *(n.lower() for n in detect_libraries(script_url, body)))
+    return any(stem.startswith(n) and stem[len(n):len(n) + 1] in (".", "-", "_", "@", "") for n in names)
+
+
 _SOURCEMAP = re.compile(r"[#@]\s*sourceMappingURL=([^\s'\"*]+)")
 _URL_HOST = re.compile(r"(?i)\bhttps?://([a-z0-9][a-z0-9.\-]{1,100}[a-z0-9])(?::\d+)?")
 _NONPROD_LABEL = re.compile(r"(?i)(^|[.\-])(staging|stage|stg|dev|uat|qa|preprod|pre-prod|sandbox|internal|test)([.\-]|$)")
@@ -139,6 +154,8 @@ class JSAnalysisScanner(BaseScanner):
         if not m:
             return []
         ref = m.group(1)
+        if _is_vendored_library(script_url, body):
+            return []                                    # bootstrap.bundle.min.js.map: the library's own, public source
         if ref.startswith("data:"):
             return [self._map_finding(script_url, "inline (data: URI)", None, inline=True)]
         map_url = urljoin(script_url, ref)

@@ -72,6 +72,11 @@ class CSRFScanner(BaseScanner):
             set_cookies = resp.set_cookies
             if any(("samesite=strict" in c.lower() or "samesite=lax" in c.lower()) for c in set_cookies):
                 self._samesite_session = True
+            if not self._samesite_session:
+                # the session cookie is usually set once, on the first page; later pages don't repeat it
+                root = await self.fetch_response(self.scan_config.target)
+                if any(("samesite=strict" in c.lower() or "samesite=lax" in c.lower()) for c in root.set_cookies):
+                    self._samesite_session = True
             samesite_protected = self._samesite_session
 
             if not has_csrf_token and not samesite_protected:

@@ -3,11 +3,12 @@
 from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import urlparse
 
 from fsv.core.models import Finding, ScanConfig
 from fsv.core.http_client import HTTPClient, Response
+from fsv.core.netsafety import registrable_domain
 
 
 # Bumped only when the module contract changes incompatibly (name/category/scope/description/scan()).
@@ -104,13 +105,22 @@ class BaseScanner(ABC):
         headers: dict | None = None,
         allow_redirects: bool = True,
     ) -> Response:
-        """Like fetch() but returns the full Response (all Set-Cookie headers, timing…)."""
+        """
+        Like fetch() but returns the full Response (all Set-Cookie headers, timing…).
+
+        A followed redirect that leaves the site (an in-scope `/auth/googleLogin` that lands on accounts.google.com)
+        comes back as an error response: the page at the end belongs to someone else, and judging its headers, forms
+        and CSP as the target's was a false positive. Modules that study redirects ask with allow_redirects=False.
+        """
         # The session already carries scan_config.headers; only per-call
         # overrides are passed so plain GETs stay cacheable.
-        return await self.http.request(
+        resp = await self.http.request(
             url, method=method, params=params, data=data,
             headers=headers or None, allow_redirects=allow_redirects,
         )
+        if allow_redirects and resp.ok and resp.url and not same_site(resp.url, url):
+            return replace(resp, status=-1, headers={}, body="", set_cookies=[], error=f"redirected off-site to {resp.url[:120]}")
+        return resp
 
     async def fetch_with_redirect_chain(self, url: str) -> list[tuple[int, str]]:
         return await self.http.redirect_chain(url)
@@ -139,3 +149,10 @@ def mask_secret(value: str, keep_start: int = 4, keep_end: int = 2) -> str:
     hidden = len(value) - keep_start - keep_end
     tail = value[-keep_end:] if keep_end else ""
     return f"{value[:keep_start]}…{'*' * min(hidden, 12)}{tail}"
+
+
+def same_site(a: str, b: str) -> bool:
+    """Same registrable domain (subdomains count), or — for IPs/localhost — the same host."""
+    ha, hb = (urlparse(a).hostname or "").lower(), (urlparse(b).hostname or "").lower()
+    ra, rb = registrable_domain(ha), registrable_domain(hb)
+    return ra == rb if ra and rb else ha == hb
