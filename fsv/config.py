@@ -94,6 +94,17 @@ SQLI_ERROR_SIGNATURES = [
     "microsoft oledb provider for sql server",
     "odbc sql server driver",
     "mysql_num_rows",
+    # Python / SQLite
+    "sqlite3.operationalerror", "sqlite3.programmingerror", "sqlite3::sqlexception", "unrecognized token:",
+    # PostgreSQL (psycopg, pg, Rails)
+    "syntax error at or near", "unterminated quoted string at or near", "psycopg2.errors", "psycopg.errors",
+    "pg::syntaxerror", "invalid input syntax for",
+    # MySQL / MariaDB via PDO, mysqli
+    "mysqli_sql_exception", "pdoexception", "sqlstate[",
+    # SQL Server
+    "incorrect syntax near", "system.data.sqlclient.sqlexception", "microsoft sql native client error",
+    # Oracle / Java
+    "sql command not properly ended", "java.sql.sqlexception", "org.hibernate.exception", "jdbc.sqlserverexception",
 ]
 
 # ── Open redirect payloads ────────────────────────────────

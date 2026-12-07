@@ -23,14 +23,18 @@ class JWTScanner(BaseScanner):
     description = "JWT weaknesses (alg:none, weak HMAC, sensitive claims)"
 
     async def scan(self, url: str) -> list[Finding]:
-        status, headers, body = await self.fetch(url)
-        if status == -1:
+        resp = await self.fetch_response(url)
+        if resp.status == -1:
             return []
+        headers, body = resp.headers, resp.body
 
-        # Collect JWTs from body + Set-Cookie + Authorization-like headers
+        # Collect JWTs from body + every Set-Cookie + Authorization-like headers. (The headers dict keeps only ONE
+        # Set-Cookie; a site that sets a session cookie and a JWT cookie lost the JWT — resp.set_cookies has them all.)
         hay = (body or "")
+        for c in resp.set_cookies:
+            hay += "\n" + c
         for k, v in headers.items():
-            if k.lower() in ("set-cookie", "authorization", "x-auth-token"):
+            if k.lower() in ("authorization", "x-auth-token", "x-access-token"):
                 hay += "\n" + v
 
         tokens = set(JWT_RE.findall(hay))

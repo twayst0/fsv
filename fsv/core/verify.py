@@ -26,6 +26,13 @@ def _same(a: Finding, b: Finding) -> bool:
     return a.fingerprint == b.fingerprint or (a.title == b.title and (a.parameter or "") == (b.parameter or ""))
 
 
+async def _recheck(scanner, finding: Finding) -> list[Finding] | None:
+    try:
+        return await scanner.recheck(finding)
+    except Exception:                                             # noqa: BLE001 — fall back to a full scan() of the URL
+        return None
+
+
 def find(result: ScanResult, ref: str) -> Finding | None:
     """A finding of `result` by id or fingerprint."""
     return next((f for f in result.findings if ref in (f.id, f.fingerprint)), None)
@@ -58,9 +65,10 @@ async def verify(result: ScanResult, finding: Finding, config_raw: dict | None =
         async with open_http(cfg) as http:                        # fresh client each time: no answer from a cache
             scanner = cls(http, cfg)
             scanner.context = ScanContext(urls=list(result.urls))
-            for url in urls:
+            shortcut = await _recheck(scanner, finding)
+            for url in ([finding.url] if shortcut is not None else urls):
                 try:
-                    out = await scanner.scan(url)
+                    out = shortcut if shortcut is not None else await scanner.scan(url)
                 except Exception as exc:                          # noqa: BLE001 — report, don't crash the caller
                     attempts.append({"run": n + 1, "url": url, "reproduced": None, "error": f"{type(exc).__name__}: {exc}"[:200]})
                     continue

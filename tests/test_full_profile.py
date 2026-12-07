@@ -1,4 +1,4 @@
-"""Full profile: exhaustive extras (boolean SQLi, content discovery, backup copies, extra link kinds), all off in other profiles."""
+"""Full profile: exhaustive extras (content discovery, backup copies, extra link kinds), and boolean SQLi (deep + full)."""
 import re
 
 from bs4 import BeautifulSoup
@@ -47,13 +47,13 @@ def boolean_app(vulnerable=True, noise=0, reflect=False):
     return DynamicHTTP(handler)
 
 
-async def test_boolean_sqli_is_reported_in_full_only():
+async def test_boolean_sqli_is_reported_in_deep_and_full_not_balanced():
     out = await SQLiScanner(boolean_app(), cfg("full")).scan("https://x.test/item?id=5")
     assert len(out) == 1
     f = out[0]
     assert f.title == "SQL Injection (Boolean-Based)" and f.confidence == Confidence.TENTATIVE and f.severity == Severity.HIGH
     assert f.parameter == "id" and f.extra["technique"] == "boolean"
-    assert await SQLiScanner(boolean_app(), cfg("deep")).scan("https://x.test/item?id=5") == []
+    assert [f.title for f in await SQLiScanner(boolean_app(), cfg("deep")).scan("https://x.test/item?id=5")] == ["SQL Injection (Boolean-Based)"]
     assert await SQLiScanner(boolean_app(), cfg("balanced")).scan("https://x.test/item?id=5") == []
 
 

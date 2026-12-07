@@ -123,6 +123,16 @@ class PathScanner(BaseScanner):
                 unique[key] = f
         return list(unique.values())
 
+    async def recheck(self, finding: Finding) -> list[Finding] | None:
+        """Re-test one exposed path: calibrate, then probe that path only (2–3 requests instead of ~100)."""
+        p = urlparse(finding.url)
+        if not p.path or p.path == "/":
+            return None
+        host_backup_paths(p.hostname or "")                    # registers validators for host-named backups
+        base_url = f"{p.scheme}://{p.netloc}"
+        f = await self._probe(base_url, p.path, await self._calibrate(base_url))
+        return [f] if f else []
+
     async def _calibrate(self, base_url: str) -> dict:
         """Detect catch-all/soft-404 behavior."""
         import random, string
@@ -174,6 +184,8 @@ class PathScanner(BaseScanner):
         sev  = PATH_SEVERITY.get(path, Severity.LOW)
         desc = PATH_DESCRIPTIONS.get(path, f"Sensitive file `{path}` is publicly accessible.")
         final = urlparse(resp.url or target).path.rstrip("/") or "/"
+        if path.rstrip("/") in ("/admin", "/administrator") and "admin" not in final.lower():
+            return None              # /admin → the site's ordinary /login: no separate admin interface is exposed
 
         if path in PATH_TITLES:
             title, desc, rec = PATH_TITLES[path]
@@ -224,6 +236,16 @@ def _json_with(*keys: str):
             return False
         return isinstance(data, dict) and any(k in data for k in keys)
     return check
+
+
+def _composer_installed(body: str, ctype: str) -> bool:
+    """Composer 2 writes {"packages": [...]}, Composer 1 a bare list of packages."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return False
+    pkgs = data.get("packages") if isinstance(data, dict) else data
+    return isinstance(pkgs, list) and any(isinstance(p, dict) and "name" in p and "version" in p for p in pkgs[:5])
 
 
 def _regex(pattern: str, flags: int = re.IGNORECASE | re.MULTILINE, html_ok: bool = False):
@@ -408,6 +430,10 @@ _EXTRA_CHECKS: list[tuple] = [
     ("/swagger-ui.html", S.LOW, _regex(r"Swagger UI", html_ok=True), "Swagger UI is public.", "CWE-200"),
     ("/swagger-ui/index.html", S.LOW, _regex(r"Swagger UI", html_ok=True), "Swagger UI is public.", "CWE-200"),
     ("/composer.lock", S.LOW, _json_with("packages"), "Exposed PHP dependency lock file: exact versions for targeting known CVEs.", "CWE-200"),
+    ("/vendor/composer/installed.json", S.LOW, _composer_installed,
+     "Composer's vendor/ directory is inside the web root: installed.json lists every PHP package and its exact version, "
+     "and every vendor PHP file can be requested directly (some libraries have shipped files that are dangerous when "
+     "reachable, e.g. PHPUnit's eval-stdin.php).", "CWE-200"),
     ("/.gitlab-ci.yml", S.LOW, _regex(r"^\s*(stages|script|image)\s*:"), "Exposed CI pipeline: internal hosts, deployment targets and secret variable names.", "CWE-200"),
     ("/Jenkinsfile", S.LOW, _regex(r"\b(pipeline|node)\s*\{"), "Exposed Jenkins pipeline definition.", "CWE-200"),
     ("/.idea/workspace.xml", S.LOW, _regex(r"<project version=", html_ok=True), "Exposed IDE workspace: local paths and project structure.", "CWE-200"),

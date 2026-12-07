@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/twayst0/fsv",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "fsv",
-      "version": "3.0.0",
+      "version": "3.0.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

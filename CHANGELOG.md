@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.0.1
+**Fixes found by running FSV against a deliberately vulnerable lab in the cloud.** The lab (`tests/vuln_lab.py`, 17
+known issues built the way real code gets them wrong) is now a second gate next to the false-positive corpus:
+`tests/test_detection_rate.py` fails the build if any profile stops finding an issue it found before.
+- `sqli`: recognises modern driver errors — Python `sqlite3.OperationalError`, `unrecognized token`, psycopg/PostgreSQL
+  (`syntax error at or near`, `psycopg2.errors`), PDO/`SQLSTATE[`, `mysqli_sql_exception`, MSSQL (`Incorrect syntax near`,
+  `SqlException`), JDBC/Hibernate. A string-built query on SQLite was missed before.
+- `sqli`: boolean-based (blind) SQL injection now also runs in the **deep** profile, not only full.
+- `jwt_analysis`: reads every `Set-Cookie` header; a token in the second cookie (e.g. `alg: none`) was missed.
+- `ssl`: a host the scanner's network cannot reach (DNS failure, refused, timeout) is an INFO "TLS Checks Skipped" note,
+  not a HIGH "SSL Certificate Error"; behind a proxy the TLS checks are skipped (the proxy may show its own certificate).
+  Found scanning a real site from a sandbox where only a proxy could reach it.
+- **HTTP client read only the first network chunk of a response.** `StreamReader.read(n)` returns what is buffered,
+  not n bytes, so large or chunked responses were cut short (a 390 KB page arrived as ~50 KB, a 40 KB `composer.lock` as
+  8 KB and failed to parse) and every module judged a fragment. Bodies are now read to the end (up to the 2 MB limit).
+- `paths`: `/vendor/composer/installed.json` — Composer's vendor/ directory inside the web root (exact package versions,
+  and every vendor PHP file directly requestable).
+- A followed redirect that leaves the site (e.g. `/auth/googleLogin` → accounts.google.com) is no longer judged as the
+  target: Google's CSP, headers and forms were reported as the site's.
+- `csrf`: a SameSite=Lax/Strict session cookie set on the home page — or already in the client's cookie jar — protects forms on pages that don't repeat it.
+- `js_analysis`: source maps of vendored open-source libraries (bootstrap.bundle.min.js, toastr…) are not "your
+  original source code".
+- A CDN bot challenge (Cloudflare `cf-mitigated: challenge`, "Just a moment…", Imperva/Akamai challenge pages) is not
+  judged as the site: its CSP, headers and markup belong to the CDN.
+- `waf_detect`: cookie signatures match cookie *names* (F5's `TS…` / `BIGipServer…`); "ts" inside any cookie value
+  reported F5 BIG-IP behind Cloudflare.
+- `paths`: `/admin` that redirects to the site's ordinary `/login` is not an exposed admin interface.
+- `dom_sinks`: a message handler without an origin check but with no HTML/script sink is LOW, not MEDIUM.
+- HTTP 429: the client halves its rate, honours `Retry-After` and retries; a 429 that remains is never judged as a page
+  (rate-limit error pages produced "missing header" findings). `stats.throttled` counts them.
+- `js_analysis`: `http://localhost` used as the server-side-rendering base of `new URL(…)` is not an internal host.
+- `robots_review`: a disallowed path that redirects to a login page is not "open".
+- Verify / `fsv_verify_finding`: modules can re-test just the one finding (`BaseScanner.recheck`); re-testing an exposed
+  file now sends ~4 requests instead of re-running the whole path list (8 s → 0.01 s).
+
 ## 3.0.0
 **Fewer false positives — measured, and kept that way.** A new corpus (`tests/benign_site.py`) is a well-built site with
 nothing wrong with it but everything naive scanners misread. Scanning it used to produce 20 findings; it now produces

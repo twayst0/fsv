@@ -72,7 +72,7 @@ nothing links to (admin, backup, staging, uploads, installers…) — calibrated
 server (200 or 403 for everything) yields nothing — and reports them as one aggregated finding, with administrative-sounding names called
 out. `backup_files` asks for `.bak`, `.old`, `~`, `.orig`, `.swp`… of every crawled script/config and reports only a response that *looks
 like source code* (`<?php`, `<%@`, an ini section…) and is not an HTML page; contents are never copied into the report.
-SQLi gets **boolean-based** detection (`… AND 1=1` answers like the original, `… AND 1=2` does not — twice in a row, the injected text
+SQLi gets **boolean-based** detection (deep and full) (`… AND 1=1` answers like the original, `… AND 1=2` does not — twice in a row, the injected text
 removed from the comparison; tentative). The hidden-parameter list grows from 38 to 160 names. A full scan can send tens of thousands
 of requests: the dashboard pre-selects a 1-hour limit, and `--max-time` is recommended on the CLI.
 

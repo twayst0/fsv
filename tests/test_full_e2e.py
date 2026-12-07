@@ -57,8 +57,7 @@ async def test_full_reaches_what_deep_does_not_and_never_loses_a_finding(site):
     assert any(x.startswith("Backup Copy Exposes Source or Configuration") and "legacy.php.bak" in x for x in t)
     assert any(x.startswith("Unlinked Administrative or Internal Paths Found") for x in t)          # /staging
     assert "SQL Injection (Boolean-Based)" in t
-    for x in ("SQL Injection (Boolean-Based)",):
-        assert x not in titles(deep)
+    assert "SQL Injection (Boolean-Based)" in titles(deep)                                      # deep and full both test blind SQLi
     assert not any(x.startswith("Backup Copy") for x in titles(deep))
     assert titles(deep) <= t
 

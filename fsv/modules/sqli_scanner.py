@@ -3,7 +3,7 @@ FSV Module — SQL Injection Detection (error-based)
 
 A database error that appears *only after* a metacharacter was injected — pages that always print "SQLSTATE"
 (a tutorial, an error-handling doc) are not reported. Deep profile: also tries the parameter names
-SQL-backed pages usually read (`id`, `cat`, `sort`…) even when no link mentions them. Full profile: adds *boolean-based* (differential) detection for
+SQL-backed pages usually read (`id`, `cat`, `sort`…) even when no link mentions them. Deep and full profiles: add *boolean-based* (differential) detection for
 injections that print no error — the page answers `… AND 1=1` like the original and `… AND 1=2` differently, twice in a row,
 with the injected text itself removed from the comparison. Read-only conditions only; nothing is modified.
 """
@@ -116,7 +116,7 @@ class SQLiScanner(BaseScanner):
                 if any(f.parameter == param for f in findings):
                     break  # Already found SQLi in this param
 
-        if self.full:
+        if self.deep:                          # deep and full: blind injections print no error
             reported = {f.parameter for f in findings}
             for param, vals in params.items():
                 if param in reported:

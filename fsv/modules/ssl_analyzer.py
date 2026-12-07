@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import dsa, ec, rsa
 
 from fsv.core.models import Confidence, Finding, Severity
 from fsv.core.scanner import BaseScanner
+from fsv.core.session import resolve_proxy
 
 WEAK_PROTOCOLS = {"SSLv2", "SSLv3", "TLSv1", "TLSv1.1"}
 WEAK_CIPHERS = {"RC4", "DES", "3DES", "EXPORT", "NULL", "MD5", "ANON", "ADH", "AECDH"}
@@ -82,7 +83,7 @@ def _accepts(host: str, port: int, version: str) -> bool | None:
 
 def collect(host: str, port: int, probe_legacy: bool = True) -> dict:
     """Blocking; run in a thread. Never raises."""
-    info: dict = {"error": None, "verified": False, "verify_code": None, "verify_message": "",
+    info: dict = {"error": None, "unreachable": False, "verified": False, "verify_code": None, "verify_message": "",
                   "der": None, "protocol": "", "cipher": "", "legacy": {}}
     try:
         got = _handshake(host, port, verify=True)
@@ -93,8 +94,10 @@ def collect(host: str, port: int, probe_legacy: bool = True) -> dict:
             info.update(_handshake(host, port, verify=False))      # still look at the certificate and the protocol
         except Exception as exc2:                                  # noqa: BLE001
             info["error"] = f"{type(exc2).__name__}: {exc2}"
-    except Exception as exc:                                       # noqa: BLE001
+    except ssl.SSLError as exc:                                    # the server answered but the TLS handshake failed
         info["error"] = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:                                       # noqa: BLE001 — DNS failure, refused, timeout: no TLS facts
+        info.update(error=f"{type(exc).__name__}: {exc}", unreachable=True)
     if probe_legacy and not info["error"]:
         for v in ("TLSv1", "TLSv1.1"):
             info["legacy"][v] = _accepts(host, port, v)
@@ -140,6 +143,19 @@ def analyze_tls(url: str, host: str, info: dict, module: str = "ssl", now: datet
         out.append(Finding(title=title, severity=sev, confidence=conf, url=url, module=module, description=desc,
                            evidence=evidence, recommendation=rec, references=refs or [], cwe=cwe, cvss_score=cvss))
 
+    if info.get("skipped"):
+        add("TLS Checks Skipped: Scan Goes Through a Proxy", Severity.INFO,
+            "Requests go through a proxy, which may present its own certificate (an intercepting proxy, a corporate gateway, a "
+            "sandbox). The certificate FSV would see is the proxy's, not the site's, so certificate and protocol checks were not run.",
+            "Run the scan without a proxy (or from a network with direct access) to check the site's TLS configuration.", None)
+        return out
+    if info.get("unreachable"):
+        add("TLS Checks Skipped: Could Not Connect", Severity.INFO,
+            "FSV could not open a direct connection to this host and port (DNS lookup failed, connection refused or timed out), "
+            "so there is no certificate to judge. This says nothing about the site's TLS — only that this network could not reach it.",
+            "Check the scan's network (DNS, firewall, a required proxy) and run again.", None,
+            evidence=info["error"][:200])
+        return out
     if info.get("error") and not info.get("der"):
         add("SSL Certificate Error / Could Not Connect", Severity.HIGH,
             "Failed to establish a TLS connection. The certificate may be invalid, or the host unreachable on this port.",
@@ -272,5 +288,7 @@ class SSLScanner(BaseScanner):
                 references=["https://letsencrypt.org/", "https://owasp.org/www-project-transport-layer-protection-cheat-sheet/"],
                 cwe="CWE-311", cvss_score=7.4)]
         host, port = parsed.hostname, parsed.port or 443
+        if resolve_proxy(self.scan_config):
+            return analyze_tls(url, host, {"skipped": True}, self.name)
         info = await asyncio.to_thread(collect, host, port, True)
         return analyze_tls(url, host, info, self.name)
