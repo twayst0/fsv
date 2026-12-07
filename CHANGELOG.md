@@ -19,7 +19,7 @@ known issues built the way real code gets them wrong) is now a second gate next 
   and every vendor PHP file directly requestable).
 - A followed redirect that leaves the site (e.g. `/auth/googleLogin` → accounts.google.com) is no longer judged as the
   target: Google's CSP, headers and forms were reported as the site's.
-- `csrf`: a SameSite=Lax/Strict session cookie set on the home page protects forms on pages that don't repeat it.
+- `csrf`: a SameSite=Lax/Strict session cookie set on the home page — or already in the client's cookie jar — protects forms on pages that don't repeat it.
 - `js_analysis`: source maps of vendored open-source libraries (bootstrap.bundle.min.js, toastr…) are not "your
   original source code".
 - Verify / `fsv_verify_finding`: modules can re-test just the one finding (`BaseScanner.recheck`); re-testing an exposed

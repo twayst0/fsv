@@ -221,3 +221,27 @@ def test_vendored_library_source_maps_are_not_the_sites_source():
     assert v("https://s/js/toastr.min.js", "")
     assert v("https://s/js/sweetalert2@11.min.js", "")
     assert not v("https://s/js/main.js", "") and not v("https://s/static/app.3f2a.js", "")
+
+
+async def test_csrf_sees_samesite_cookie_already_in_the_jar():
+    """PHP sends the session Set-Cookie once; after the crawl it is only in the jar (real-site FP)."""
+    from aiohttp import web
+    from fsv.core.models import ScanConfig
+    from fsv.core.session import open_http
+    from fsv.modules.csrf_checker import CSRFScanner
+
+    async def home(r):
+        resp = web.Response(text="<html>home</html>", content_type="text/html")
+        if "sess" not in r.cookies:
+            resp.headers["Set-Cookie"] = "sess=abc; path=/; HttpOnly; SameSite=Lax"
+        return resp
+    async def login(r):
+        return web.Response(text='<form action="/auth/loginRequest" method="POST"><input type=password name=pw></form>',
+                            content_type="text/html")
+    runner, base = await _serve({"/": home, "/login": login})
+    try:
+        async with open_http(ScanConfig(target=base)) as http:
+            await http.request(base + "/", cache=False)             # the crawl got the cookie
+            assert await CSRFScanner(http, ScanConfig(target=base)).scan(base + "/login") == []
+    finally:
+        await runner.cleanup()

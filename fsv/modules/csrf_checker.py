@@ -27,6 +27,13 @@ class CSRFScanner(BaseScanner):
         # page usually sets it, the contact page does not repeat it. Remember it across pages.
         self._samesite_session = False
 
+    def _jar_has_samesite(self) -> bool:
+        try:
+            jar = self.http.session.cookie_jar
+            return any(str(m.get("samesite", "")).lower() in ("lax", "strict") for m in jar)
+        except Exception:                                         # noqa: BLE001 — no jar / an odd client: no evidence
+            return False
+
     async def scan(self, url: str) -> list[Finding]:
         resp = await self.fetch_response(url)
         status, body = resp.status, resp.body
@@ -74,8 +81,10 @@ class CSRFScanner(BaseScanner):
                 self._samesite_session = True
             if not self._samesite_session:
                 # the session cookie is usually set once, on the first page; later pages don't repeat it
+                # — and once the cookie is in the client's jar the server stops sending Set-Cookie at all (PHP sessions)
                 root = await self.fetch_response(self.scan_config.target)
-                if any(("samesite=strict" in c.lower() or "samesite=lax" in c.lower()) for c in root.set_cookies):
+                if any(("samesite=strict" in c.lower() or "samesite=lax" in c.lower()) for c in root.set_cookies) \
+                        or self._jar_has_samesite():
                     self._samesite_session = True
             samesite_protected = self._samesite_session
 
