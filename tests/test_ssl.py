@@ -135,9 +135,33 @@ def test_weak_cipher():
     assert any(t.startswith("Weak Cipher Suite") for t in titles(run(facts(der, cipher="ECDHE-RSA-3DES-EDE-CBC-SHA"))))
 
 
-def test_connection_failure():
-    out = run(facts(None, error="ConnectionRefusedError: refused", verified=False))
+def test_handshake_failure_is_high():
+    out = run(facts(None, error="SSLError: [SSL: TLSV1_ALERT_HANDSHAKE_FAILURE] handshake failure", verified=False))
     assert titles(out) == ["SSL Certificate Error / Could Not Connect"]
+
+
+def test_unreachable_host_is_not_a_vulnerability():
+    """A DNS failure or a refused port from the scanner's network says nothing about the site's TLS (found scanning a
+    real site from a sandbox where only a proxy could reach it: it was reported HIGH)."""
+    out = run(facts(None, error="gaierror: [Errno -3] Temporary failure in name resolution", verified=False, unreachable=True))
+    assert [(f.title, f.severity) for f in out] == [("TLS Checks Skipped: Could Not Connect", Severity.INFO)]
+    assert out[0].kind == "info"
+
+
+def test_collect_marks_a_closed_port_unreachable():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()                                                     # nothing listens there now
+    info = T.collect("127.0.0.1", port, probe_legacy=False)
+    assert info["unreachable"] and info["error"]
+
+
+async def test_tls_checks_are_skipped_behind_a_proxy():
+    from fsv.core.models import ScanConfig
+    cfg = ScanConfig(target="https://example.com", proxy="http://127.0.0.1:9")
+    out = await T.SSLScanner(None, cfg).scan("https://example.com")
+    assert [(f.title, f.severity) for f in out] == [("TLS Checks Skipped: Scan Goes Through a Proxy", Severity.INFO)]
 
 
 # ── a real handshake ────────────────────────────────────────────────────────────

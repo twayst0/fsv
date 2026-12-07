@@ -9,6 +9,9 @@ known issues built the way real code gets them wrong) is now a second gate next 
   `SqlException`), JDBC/Hibernate. A string-built query on SQLite was missed before.
 - `sqli`: boolean-based (blind) SQL injection now also runs in the **deep** profile, not only full.
 - `jwt_analysis`: reads every `Set-Cookie` header; a token in the second cookie (e.g. `alg: none`) was missed.
+- `ssl`: a host the scanner's network cannot reach (DNS failure, refused, timeout) is an INFO "TLS Checks Skipped" note,
+  not a HIGH "SSL Certificate Error"; behind a proxy the TLS checks are skipped (the proxy may show its own certificate).
+  Found scanning a real site from a sandbox where only a proxy could reach it.
 - Verify / `fsv_verify_finding`: modules can re-test just the one finding (`BaseScanner.recheck`); re-testing an exposed
   file now sends ~4 requests instead of re-running the whole path list (8 s → 0.01 s).
 
