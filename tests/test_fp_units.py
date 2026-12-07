@@ -297,3 +297,38 @@ async def test_admin_redirecting_to_the_ordinary_login_is_not_an_admin_interface
             assert await s._probe(base, "/admin/", bl) is None
     finally:
         await runner.cleanup()
+
+
+async def test_http_429_slows_down_retries_and_is_never_judged_as_a_page():
+    from aiohttp import web
+    from fsv.core.models import ScanConfig
+    from fsv.core.session import open_http
+    from fsv.modules.headers import HeadersScanner
+
+    hits = {"n": 0}
+    async def limited(r):
+        hits["n"] += 1
+        if hits["n"] == 1:
+            return web.Response(status=429, text="slow down", headers={"Retry-After": "0"})
+        return web.Response(text="<html>ok</html>", content_type="text/html")
+    async def always(r):
+        return web.Response(status=429, text="slow down", headers={"Retry-After": "0"})
+    runner, base = await _serve({"/": limited, "/always": always})
+    try:
+        cfg = ScanConfig(target=base, rate_per_sec=50)
+        async with open_http(cfg) as http:
+            r = await http.request(base + "/")
+            assert r.status == 200 and http.stats.throttled == 1 and http.bucket.rate < 50
+            s = HeadersScanner(http, cfg)
+            assert (await s.fetch_response(base + "/always")).status == -1
+            assert await s.scan(base + "/always") == []
+    finally:
+        await runner.cleanup()
+
+
+def test_ssr_placeholder_localhost_is_not_an_internal_host():
+    from fsv.modules.js_analysis import _is_placeholder_base
+    code = "d=new URL(t.toString(),typeof window>`u`?`http://localhost`:window.location.toString())"
+    assert _is_placeholder_base(code, code.index("http://localhost"))
+    code2 = 'const API = "http://localhost:8080/api"; fetch(API + "/users")'
+    assert not _is_placeholder_base(code2, code2.index("http://localhost"))

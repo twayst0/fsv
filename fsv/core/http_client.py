@@ -39,6 +39,14 @@ class TokenBucket:
         self.updated = time.monotonic()
         self._lock = asyncio.Lock()
 
+    def slow_down(self, floor: float = 1.0) -> None:
+        """Halve the rate (not below `floor` req/s) — at most once a second, so a burst of 429s isn't a collapse."""
+        now = time.monotonic()
+        if now - getattr(self, "_slowed", 0.0) >= 1.0:
+            self._slowed = now
+            self.rate = max(min(floor, self.rate), self.rate / 2)
+            self.capacity = max(1, int(self.rate))
+
     async def acquire(self) -> None:
         async with self._lock:
             now = time.monotonic()
@@ -64,6 +72,7 @@ class HTTPStats:
     retries:    int = 0
     errors:     int = 0
     blocked:    int = 0      # refused by the outbound-address policy
+    throttled:  int = 0      # HTTP 429 answers (the client slowed down and retried)
     bytes_in:   int = 0
     status_codes: dict[int, int] = field(default_factory=dict)
     total_time: float = 0.0
@@ -78,6 +87,7 @@ class HTTPStats:
             "retries":      self.retries,
             "errors":       self.errors,
             "blocked":      self.blocked,
+            "throttled":    self.throttled,
             "bytes_in":     self.bytes_in,
             "avg_latency_ms": round(avg * 1000, 1),
             "status_codes": {str(k): v for k, v in sorted(self.status_codes.items())},
@@ -208,6 +218,9 @@ class HTTPClient:
 
     # ── internals ───────────────────────────────────────────────────────
 
+    def _slow_down(self) -> None:
+        self.bucket.slow_down()
+
     async def _do_request(
         self, url, method, params, data, headers, allow_redirects
     ) -> Response:
@@ -245,15 +258,28 @@ class HTTPClient:
                     self.stats.status_codes[resp.status] = (
                         self.stats.status_codes.get(resp.status, 0) + 1
                     )
-                    return Response(
-                        status=resp.status,
-                        headers=dict(resp.headers),
-                        body=body,
-                        url=str(resp.url),
-                        elapsed=elapsed,
-                        set_cookies=resp.headers.getall("Set-Cookie", []),
-                        truncated=truncated,
-                    )
+                    retry_wait = None
+                    if resp.status == 429:
+                        self.stats.throttled += 1
+                        self._slow_down()
+                        if attempt < self.max_retries:
+                            retry_wait = _retry_after(resp.headers.get("Retry-After"), attempt)
+                if retry_wait is not None:
+                    # the site's rate limit answered, not the page: back off and ask again (a 429 page judged as the
+                    # site produced "missing header" findings about the limiter's error page)
+                    attempt += 1
+                    self.stats.retries += 1
+                    await asyncio.sleep(retry_wait)
+                    continue
+                return Response(
+                    status=resp.status,
+                    headers=dict(resp.headers),
+                    body=body,
+                    url=str(resp.url),
+                    elapsed=elapsed,
+                    set_cookies=resp.headers.getall("Set-Cookie", []),
+                    truncated=truncated,
+                )
             except BlockedTarget as exc:
                 last_exc = exc
                 self.stats.blocked += 1
@@ -277,6 +303,15 @@ class HTTPClient:
         self.stats.errors += 1
         return Response(status=-1, headers={}, body="", url=url,
                         error=type(last_exc).__name__ if last_exc else "error")
+
+
+def _retry_after(value: str | None, attempt: int) -> float:
+    """Seconds to wait after a 429: the server's Retry-After (seconds form), else exponential; capped at 20 s."""
+    try:
+        wait = float(value) if value else 0.0
+    except ValueError:
+        wait = 0.0                                                 # HTTP-date form: fall back to backoff
+    return min(20.0, wait or (1.5 * (2 ** attempt)) + random.random() * 0.3)
 
 
 async def _read_body(resp: aiohttp.ClientResponse, limit: int) -> bytes:

@@ -65,6 +65,15 @@ def _is_internal_host(host: str, page_domain: str | None) -> bool:
                 and host != page_domain and _NONPROD_LABEL.search(host.removesuffix("." + page_domain)))
 
 
+# `new URL(path, typeof window > "u" ? "http://localhost" : window.location)` — a dummy base for server-side rendering
+# (Inertia, Next, Nuxt, Vue Router…), not an address the app talks to.
+_PLACEHOLDER_CTX = re.compile(r"(?i)typeof\s+(?:window|document|location|self|globalThis)\b|\bnew\s+URL\s*\(|\bisServer\b|\bSSR\b")
+
+
+def _is_placeholder_base(code: str, at: int) -> bool:
+    return bool(_PLACEHOLDER_CTX.search(code[max(0, at - 120): at]))
+
+
 class JSAnalysisScanner(BaseScanner):
     name        = "js_analysis"
     category    = "passive"
@@ -99,7 +108,7 @@ class JSAnalysisScanner(BaseScanner):
             findings += await self._sourcemap(sc.url, sc.body, r.headers)
             for m in _URL_HOST.finditer(sc.body[:600_000]):
                 host = m.group(1)
-                if _is_internal_host(host, page_domain):
+                if _is_internal_host(host, page_domain) and not _is_placeholder_base(sc.body, m.start()):
                     internal.setdefault(host.lower(), sc.url)
 
         if internal:

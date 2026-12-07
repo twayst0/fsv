@@ -120,6 +120,8 @@ class BaseScanner(ABC):
         )
         if allow_redirects and resp.ok and resp.url and not same_site(resp.url, url):
             return replace(resp, status=-1, headers={}, body="", set_cookies=[], error=f"redirected off-site to {resp.url[:120]}")
+        if resp.status == 429:
+            return replace(resp, status=-1, headers={}, body="", set_cookies=[], error="rate limited (HTTP 429)")
         if resp.ok and is_bot_challenge(resp):
             # A CDN's bot check answered instead of the site: its headers, CSP and markup are the CDN's, not the
             # target's. Judging them produced findings about a page the site never served.

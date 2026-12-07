@@ -34,6 +34,7 @@ def _is_sensitive(path: str) -> bool:
 
 _BENIGN = {"/wp-admin/", "/wp-admin", "/wp-admin/admin-ajax.php", "/wp-login.php", "/cgi-bin/", "/search", "/search/", "/*?s=", "/tmp/", "/temp/"}
 _NONPROD_HOST = re.compile(r"(?i)(?:^|[.\-])(?:staging|stage|stg|dev|uat|qa|test|preprod|internal|sandbox)(?:[.\-]|$)")
+_LOGIN_PATH = re.compile(r"(?i)/(?:log[-_]?in|sign[-_]?in|auth|sso|account/login|users?/sign_in)\b")
 _LOGIN = re.compile(r"(?i)type=[\"']?password|<form[^>]*login|sign[ -]?in|log[ -]?in")
 MAX_PROBES = 8
 
@@ -87,6 +88,9 @@ class RobotsReviewScanner(BaseScanner):
                     if not path.startswith("/") or len(path) < 2:
                         continue
                     pr = await self.http.request(base + path)
+                    landed = urlparse(pr.url or base + path).path
+                    if landed.rstrip("/") != path.rstrip("/") and _LOGIN_PATH.search(landed):
+                        continue                         # redirected to a login page (an SPA login has no form in its HTML)
                     if pr.ok and pr.status == 200 and len(pr.body) > 200 and not _LOGIN.search(pr.body[:4000]):
                         out.append(Finding(
                             title=f"Path Listed in robots.txt Is Open: `{path}`", severity=Severity.LOW, confidence=Confidence.TENTATIVE,
